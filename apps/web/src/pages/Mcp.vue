@@ -48,6 +48,7 @@ const formError = ref('');
 const probeResult = ref('');
 const discovered = ref<McpToolInfo[]>([]);
 const details = ref<McpServerDto | null>(null);
+const githubRepositories = ref('');
 const form = ref({
   id: '',
   name: '',
@@ -66,12 +67,12 @@ const form = ref({
   workerIds: [] as string[],
 });
 const columns = [
-  { title: '服务', key: 'name', width: 170 },
-  { title: '连接', key: 'connection', width: 270 },
-  { title: '工具 / 数字人', key: 'bindings', width: 210 },
-  { title: '验证状态', key: 'state', width: 120 },
-  { title: '启用', key: 'enabled', width: 75 },
-  { title: '操作', key: 'actions', width: 190 },
+  { title: '服务', key: 'name', width: 160 },
+  { title: '连接', key: 'connection', width: 230 },
+  { title: '工具 / 数字人', key: 'bindings', width: 190 },
+  { title: '验证状态', key: 'state', width: 115 },
+  { title: '启用', key: 'enabled', width: 65 },
+  { title: '操作', key: 'actions', width: 160 },
 ];
 const filtered = computed(() =>
   data.value.items.filter((entry) =>
@@ -138,6 +139,10 @@ function edit(entry?: McpServerDto) {
     workerIds: [...(entry?.workerIds ?? [])],
   });
   discovered.value = entry?.tools ?? [];
+  githubRepositories.value =
+    config?.transport === 'stdio' && config.args[0] === 'mcp-servers/github/src/index.mjs'
+      ? config.args.filter((_, index) => index > 0 && index % 2 === 0).join('\n')
+      : '';
   formError.value = '';
   probeResult.value = '';
   open.value = true;
@@ -152,6 +157,39 @@ function useBuiltin() {
   form.value.args = 'mcp-servers/reference/src/index.mjs';
   form.value.transport = 'stdio';
   if (!form.value.name) form.value.name = '资料查询服务';
+  probeResult.value = '';
+  discovered.value = [];
+}
+function useGithub() {
+  const repositories = githubRepositories.value
+    .split('\n')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  if (
+    repositories.length < 1 ||
+    repositories.length > 20 ||
+    new Set(repositories).size !== repositories.length ||
+    repositories.some(
+      (value) =>
+        !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/.test(value) ||
+        value.split('/')[0]!.includes('--') ||
+        ['.', '..'].includes(value.split('/')[1]!),
+    )
+  ) {
+    formError.value = 'GitHub 白名单须为 1–20 个不重复的 owner/repo，每行一个，不支持 URL 或通配符';
+    return;
+  }
+  form.value.transport = 'stdio';
+  form.value.command = 'node';
+  form.value.args = [
+    'mcp-servers/github/src/index.mjs',
+    ...repositories.flatMap((repository) => ['--repo', repository]),
+  ].join('\n');
+  if (!form.value.id) form.value.id = 'github';
+  if (!form.value.name) form.value.name = 'GitHub 只读服务';
+  form.value.allowedTools = [];
+  githubRepositories.value = repositories.join('\n');
+  formError.value = '';
   probeResult.value = '';
   discovered.value = [];
 }
@@ -293,7 +331,7 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="page-heading">
+  <section class="page-heading compact-page-heading">
     <div>
       <div class="eyebrow">CAPABILITIES</div>
       <h1>MCP 管理</h1>
@@ -339,7 +377,7 @@ onMounted(load);
       :row-key="(entry: McpServerDto) => entry.config.id"
       :loading="loading"
       size="small"
-      :scroll="{ x: 1050 }"
+      :scroll="{ x: 920 }"
       :pagination="{ pageSize: 10, hideOnSinglePage: true }"
     >
       <template #emptyText
@@ -423,6 +461,7 @@ onMounted(load);
   </p>
 
   <Drawer
+    root-class-name="mcp-editor"
     :open="open"
     :title="editing ? '编辑 MCP 服务' : '新增 MCP 服务'"
     width="min(680px, 100vw)"
@@ -465,6 +504,19 @@ onMounted(load);
         ></FormItem
       >
       <template v-if="form.transport === 'stdio'">
+        <FormItem
+          label="GitHub 仓库白名单"
+          html-for="mcp-github-repositories"
+          extra="可选预设：每行一个 owner/repo，填写后点击按钮应用。公开仓库无需凭证。"
+          ><Textarea
+            id="mcp-github-repositories"
+            v-model:value="githubRepositories"
+            :rows="2"
+            placeholder="your-org/your-repo"
+          /><Button type="link" size="small" @click="useGithub"
+            >填入 GitHub 只读服务</Button
+          ></FormItem
+        >
         <FormItem label="启动命令" html-for="mcp-command" required
           ><Input id="mcp-command" v-model:value="form.command" placeholder="例如：node"
         /></FormItem>

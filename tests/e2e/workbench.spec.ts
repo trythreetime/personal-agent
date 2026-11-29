@@ -219,6 +219,9 @@ test('网页通过真实 MCP 查询示例资料，追问与刷新保留调用记
     'MCP · reference / read_note 已完成',
   );
   await send(page, '查询示例资料：继续说明权限规则');
+  await expect(page.locator('.conversation-turn').first().locator('.chat-trace')).toContainText(
+    'MCP · reference / read_note 已完成',
+  );
   expect(new URL(page.url()).searchParams.get('session')).toBe(session);
   await page.reload();
   await expect(page.locator('.conversation-turn')).toHaveCount(2);
@@ -299,6 +302,84 @@ test('MCP 管理页测试连接、新增绑定、编辑、停用和删除，刷�
     .click();
   await expect(row).toHaveCount(0);
   await page.reload();
+  await expect(row).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('GitHub 预设校验仓库白名单、发现只读工具并保存数字人绑定', async ({ page }) => {
+  const id = 'gh-' + crypto.randomUUID().slice(0, 8);
+  const tools = [
+    'read_readme',
+    'list_issues',
+    'search_issues',
+    'list_pull_requests',
+    'search_pull_requests',
+  ];
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/mcp');
+  await page.getByRole('button', { name: '新增 MCP', exact: true }).click();
+  const editor = page.locator('.mcp-editor .ant-drawer-content');
+  const repositories = editor.getByLabel('GitHub 仓库白名单');
+  const preset = editor.getByRole('button', { name: '填入 GitHub 只读服务', exact: true });
+  for (const invalid of [
+    '',
+    'https://github.com/example/project',
+    'example/*',
+    'example/..',
+    'Example/Project\nexample/project',
+    Array.from({ length: 21 }, (_, index) => 'example/repo-' + index).join('\n'),
+  ]) {
+    await repositories.fill(invalid);
+    await preset.click();
+    await expect(editor).toContainText('GitHub 白名单须为 1–20 个不重复的 owner/repo');
+    await expect(editor.getByLabel(/启动参数/)).toHaveValue('');
+  }
+  await repositories.fill(' Example/Project \nexample/second');
+  await preset.click();
+  await expect(editor.getByLabel(/服务 ID/)).toHaveValue('github');
+  await expect(editor.getByLabel(/服务名称/)).toHaveValue('GitHub 只读服务');
+  await expect(editor.getByLabel(/启动参数/)).toHaveValue(
+    'mcp-servers/github/src/index.mjs\n--repo\nexample/project\n--repo\nexample/second',
+  );
+  await expect(editor.getByLabel(/环境变量引用/)).toHaveValue('{}');
+  await editor.getByLabel(/服务 ID/).fill(id);
+  await editor.getByRole('button', { name: '测试连接', exact: true }).click();
+  await expect(editor).toContainText('连接成功，发现 5 个工具');
+  await editor.locator('#mcp-tools').click();
+  for (const tool of tools) {
+    await page.locator('.ant-select-dropdown:visible').getByTitle(tool, { exact: true }).click();
+  }
+  await editor.getByText('新增 MCP 服务', { exact: true }).click();
+  await editor.locator('#mcp-workers').click();
+  await page
+    .locator('.ant-select-dropdown:visible')
+    .getByTitle('需求分析师', { exact: true })
+    .click();
+  await editor.getByText('新增 MCP 服务', { exact: true }).click();
+  await editor.getByRole('button', { name: '保存配置', exact: true }).click();
+  await expect(editor).toBeHidden();
+  const row = page.getByRole('row').filter({ hasText: id });
+  await expect(row).toContainText('已验证');
+  await expect(row).toContainText('5 个允许的工具');
+  const workers = await (await page.request.get('/api/workers')).json();
+  const analyst = workers.items.find(
+    (worker: { id: string }) => worker.id === 'requirements-analyst',
+  );
+  expect(analyst.tools).toEqual(
+    expect.arrayContaining(tools.map((tool) => 'mcp_' + id + '__' + tool)),
+  );
+  await page.reload();
+  await expect(row).toContainText('需求分析师');
+  await row.getByRole('button', { name: '编辑 GitHub 只读服务', exact: true }).click();
+  await expect(repositories).toHaveValue('example/project\nexample/second');
+  await expect(editor.getByLabel(/允许的工具/)).toBeVisible();
+  await editor.getByRole('button', { name: /^取\s*消$/ }).click();
+  await row.getByRole('button', { name: '删除', exact: true }).click();
+  await page
+    .getByRole('tooltip')
+    .getByRole('button', { name: /^删\s*除$/ })
+    .click();
   await expect(row).toHaveCount(0);
   expect(errors).toEqual([]);
 });

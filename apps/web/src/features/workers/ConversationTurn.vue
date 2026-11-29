@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Alert, Avatar, Button, Empty, List, ListItem, Space, Spin, Tag } from 'ant-design-vue';
 import {
   AuditOutlined,
@@ -29,17 +29,26 @@ const copied = ref(false);
 const timeline = computed(
   () => props.events?.filter((event) => event.type !== 'output.delta') ?? [],
 );
-async function toggleTrace() {
+function toggleTrace() {
   traceOpen.value = !traceOpen.value;
-  if (!traceOpen.value || props.events?.length) return;
-  try {
-    calls.value = (
-      await api<{ toolCalls: typeof calls.value }>(`/runs/${props.task.run.id}`)
-    ).toolCalls;
-  } catch (error) {
-    traceError.value = describeError(error);
-  }
 }
+watch(
+  () => [props.task.run.id, traceOpen.value, props.events?.length] as const,
+  async ([runId, open, eventCount], _, onCleanup) => {
+    if (!open || eventCount) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    traceError.value = '';
+    try {
+      const result = await api<{ toolCalls: typeof calls.value }>(`/runs/${runId}`);
+      if (current) calls.value = result.toolCalls;
+    } catch (error) {
+      if (current) traceError.value = describeError(error);
+    }
+  },
+);
 function label(event: RunEvent) {
   switch (event.type) {
     case 'run.queued':

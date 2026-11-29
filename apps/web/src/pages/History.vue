@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, onUnmounted } from 'vue';
 import { Alert, Badge, Button, Card, Empty, Pagination, Table, Tag } from 'ant-design-vue';
+import type { ColumnsType } from 'ant-design-vue/es/table';
 import { ReloadOutlined } from '@ant-design/icons-vue';
 import type { TaskDto } from '@digital-worker/contracts';
 import { api, dateTime, describeError, statusLabels, statusColors } from '../lib/api';
@@ -9,12 +10,18 @@ const total = ref(0);
 const current = ref(1);
 const error = ref('');
 const loading = ref(true);
-const columns = [
-  { title: '任务文档 / 消息', key: 'task', width: 360 },
-  { title: '执行数字人', dataIndex: 'workerName', key: 'workerName', width: 160 },
-  { title: '状态', key: 'status', width: 130 },
-  { title: '创建时间', key: 'createdAt', width: 160 },
-  { title: '', key: 'action', width: 110 },
+const columns: ColumnsType<TaskDto> = [
+  { title: '任务文档 / 消息', key: 'task' },
+  {
+    title: '执行数字人',
+    dataIndex: 'workerName',
+    key: 'workerName',
+    width: 140,
+    responsive: ['md'],
+  },
+  { title: '状态', key: 'status', width: 104, responsive: ['md'] },
+  { title: '创建时间', key: 'createdAt', width: 132, responsive: ['md'] },
+  { title: '', key: 'action', width: 88, responsive: ['md'] },
 ];
 async function load() {
   try {
@@ -44,7 +51,7 @@ onMounted(() => {
 onUnmounted(() => clearInterval(timer));
 </script>
 <template>
-  <section class="page-heading">
+  <section class="page-heading history-heading">
     <div>
       <div class="eyebrow">TASK HISTORY</div>
       <h1>每次执行，都有记录</h1>
@@ -68,7 +75,9 @@ onUnmounted(() => clearInterval(timer));
       row-key="id"
       :pagination="false"
       :loading="loading"
-      :scroll="{ x: 850 }"
+      size="small"
+      table-layout="fixed"
+      :scroll="{ x: '100%' }"
     >
       <template #emptyText
         ><Empty description="还没有执行记录"
@@ -80,7 +89,19 @@ onUnmounted(() => clearInterval(timer));
           ><RouterLink :to="'/tasks/' + record.id" class="task-link">{{
             record.upload?.name || record.input.slice(0, 32)
           }}</RouterLink>
-          <div class="table-input">{{ record.input }}</div></template
+          <div class="table-input" :title="record.input">{{ record.input }}</div>
+          <div class="history-mobile-meta">
+            <span class="history-worker"
+              ><span class="history-sr-only">执行数字人：</span>{{ record.workerName }}</span
+            >
+            <Tag :color="statusColors[(record as TaskDto).run.status]">{{
+              statusLabels[(record as TaskDto).run.status]
+            }}</Tag>
+            <time :datetime="record.createdAt"
+              ><span class="history-sr-only">创建时间：</span>{{ dateTime(record.createdAt) }}</time
+            >
+            <RouterLink :to="'/tasks/' + record.id">查看详情</RouterLink>
+          </div></template
         >
         <Tag
           v-else-if="column.key === 'status'"
@@ -105,3 +126,123 @@ onUnmounted(() => clearInterval(timer));
     />
   </Card>
 </template>
+
+<style scoped>
+.history-heading {
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.history-heading .eyebrow {
+  margin-bottom: 4px;
+}
+.history-heading h1 {
+  font-size: 22px;
+  line-height: 1.35;
+}
+.history-heading p {
+  margin-top: 3px;
+  line-height: 1.5;
+}
+.history-heading > .ant-btn {
+  flex-shrink: 0;
+}
+.history-card :deep(.ant-card-head) {
+  min-height: 44px;
+  padding: 6px 12px;
+}
+.history-card :deep(.ant-card-head-title) {
+  padding: 0;
+  font-size: 15px;
+}
+.history-card :deep(.ant-card-extra) {
+  padding: 0;
+}
+.history-card :deep(.ant-table.ant-table-small .ant-table-cell) {
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.history-card :deep(.ant-tag) {
+  margin-inline-end: 0;
+}
+.task-link {
+  overflow-wrap: anywhere;
+}
+.table-input {
+  max-width: 100%;
+  margin-top: 2px;
+  line-height: 1.5;
+}
+.history-pagination {
+  flex-wrap: wrap;
+  gap: 4px 0;
+  margin: 0;
+  padding: 10px 12px;
+}
+.history-mobile-meta {
+  display: none;
+}
+.history-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+@media (min-width: 768px) {
+  .history-card :deep(.ant-table-content > table) {
+    min-width: 744px;
+  }
+}
+@media (max-width: 767px) {
+  .history-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 12px;
+  }
+  .history-heading > div {
+    display: contents;
+  }
+  .history-heading .eyebrow,
+  .history-heading h1 {
+    grid-column: 1;
+    margin-bottom: 0;
+  }
+  .history-heading h1 {
+    font-size: 20px;
+  }
+  .history-heading p {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+  .history-heading > .ant-btn {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .history-mobile-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #7d8ba2;
+  }
+  .history-worker {
+    overflow-wrap: anywhere;
+  }
+  .history-mobile-meta time,
+  .history-mobile-meta > a {
+    white-space: nowrap;
+  }
+  .history-mobile-meta > a {
+    margin-inline-start: auto;
+    line-height: 24px;
+  }
+}
+</style>

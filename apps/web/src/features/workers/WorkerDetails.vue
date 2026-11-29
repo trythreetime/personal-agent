@@ -19,6 +19,7 @@ const emit = defineEmits<{ close: [] }>();
   <Modal
     :open="open"
     title="数字人详情"
+    root-class-name="worker-details-modal"
     :footer="null"
     centered
     destroy-on-close

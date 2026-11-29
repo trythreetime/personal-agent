@@ -12,7 +12,7 @@ node mcp-servers/github/src/index.mjs --repo your-org/your-repo --repo another-o
 
 必须显式配置 1–20 个 `--repo owner/name`。仓库 ID 规范化为小写；拒绝 URL、通配符、重复项、路径穿越、百分号编码及非法 owner/name。没有动态仓库发现、任意 URL、API Base URL、分支、路径或写操作参数。工具的 `repository` 只接受启动白名单枚举，不能通过查询修改范围。修改白名单须更新服务参数；平台会重新发现 Schema，并沿用现有配置版本校验。
 
-平台配置见 [config/mcp-github.example.yaml](../../config/mcp-github.example.yaml)。将其中的仓库改为实际批准的仓库；新数据目录可把条目加入 `config/mcp.yaml`，并按 [扩展说明](../../docs/extensions.md) 配置 worker 的 `mcpServerIds`。已有 `mcp-settings.json` 时应使用网页“MCP 管理”新增 Stdio 服务，逐行填入相同参数，测试连接、选择工具与数字人后保存。YAML 不覆盖网页已有配置。
+平台配置见 [config/mcp-github.example.yaml](../../config/mcp-github.example.yaml)。将其中的仓库改为实际批准的仓库；新数据目录可把条目加入 `config/mcp.yaml`，并按 [扩展说明](../../docs/extensions.md) 配置 worker 的 `mcpServerIds`。已有 `mcp-settings.json` 时应使用网页“MCP 管理”新增 Stdio 服务。填写“GitHub 仓库白名单”（每行一个 `owner/repo`），点击“填入 GitHub 只读服务”生成启动参数，再测试连接、选择五个只读工具与数字人后保存。编辑已有服务时白名单会回填；修改后需再次点击预设按钮应用，并重新测试、选择工具。也可直接逐行编辑启动参数。YAML 不覆盖网页已有配置。
 
 公共仓库可匿名读取。私有仓库在平台服务端环境配置 `MCP_GITHUB_TOKEN`，并使用示例中的 `envRefs`，只把该引用解析为子进程的 `GITHUB_TOKEN`。直接启动服务时则设置 `GITHUB_TOKEN`。不要把 token 放入 args、YAML 明文、网页前端或工具参数。省略 token 时不发送 Authorization；空值或非法凭证格式会拒绝启动。
 

@@ -7,10 +7,8 @@ import {
   Badge,
   Button,
   Card,
-  Col,
   Empty,
   InputSearch,
-  Row,
   Spin,
   Tag,
   TypographyTitle,
@@ -84,7 +82,7 @@ function changeSession(id: string | null) {
 }
 </script>
 <template>
-  <section class="page-heading">
+  <section class="page-heading compact-page-heading">
     <div>
       <div class="eyebrow">YOUR DIGITAL TEAM</div>
       <h1>我的数字人</h1>
@@ -114,43 +112,47 @@ function changeSession(id: string | null) {
       :description="search ? '没有找到匹配的数字人' : '暂时没有数字人'"
       class="directory-empty"
     />
-    <Row v-else :gutter="[16, 16]">
-      <Col v-for="worker in filtered" :key="worker.id" :xs="24" :sm="12" :xl="8" :xxl="6">
-        <Card
-          hoverable
-          class="worker-card"
-          role="button"
-          tabindex="0"
-          :aria-label="'打开' + worker.name + '的会话'"
-          @click="open(worker)"
-          @keydown.enter="open(worker)"
-          @keydown.space.prevent="open(worker)"
-        >
-          <div class="worker-card-top">
-            <Avatar :size="56" shape="square" class="directory-avatar">{{
-              worker.name.slice(0, 1)
-            }}</Avatar
-            ><Badge
-              :status="worker.ready ? 'success' : 'default'"
-              :text="worker.status === 'disabled' ? '已停用' : worker.ready ? '可用' : '待配置'"
-            />
+    <div v-else class="worker-grid">
+      <Card
+        v-for="worker in filtered"
+        :key="worker.id"
+        hoverable
+        class="worker-card"
+        role="button"
+        tabindex="0"
+        :aria-label="'打开' + worker.name + '的会话'"
+        @click="open(worker)"
+        @keydown.enter="open(worker)"
+        @keydown.space.prevent="open(worker)"
+      >
+        <div class="worker-card-top">
+          <Avatar :size="40" shape="square" class="directory-avatar">{{
+            worker.name.slice(0, 1)
+          }}</Avatar>
+          <div class="worker-card-identity">
+            <div class="worker-card-title">
+              <TypographyTitle :level="4" class="worker-name">{{ worker.name }}</TypographyTitle>
+              <Badge
+                :status="worker.ready ? 'success' : 'default'"
+                :text="worker.status === 'disabled' ? '已停用' : worker.ready ? '可用' : '待配置'"
+              />
+            </div>
+            <div class="worker-role">{{ worker.role }}</div>
           </div>
-          <TypographyTitle :level="4" class="worker-name">{{ worker.name }}</TypographyTitle>
-          <div class="worker-role">{{ worker.role }}</div>
-          <p class="directory-description">{{ worker.description }}</p>
-          <div class="directory-skill-tags">
-            <Tag v-for="skill in worker.skills" :key="skill.id">{{ skill.name }}</Tag
-            ><Tag v-if="!worker.skills.length">通用能力</Tag>
-          </div>
-          <div class="worker-card-footer">
-            <span>{{ worker.mode === 'demo' ? '本地演示' : worker.modelName }}</span
-            ><span class="card-conversation-action"
-              ><MessageOutlined aria-hidden="true" /> 进入会话</span
-            >
-          </div>
-        </Card>
-      </Col>
-    </Row>
+        </div>
+        <p class="directory-description">{{ worker.description }}</p>
+        <div class="directory-skill-tags">
+          <Tag v-for="skill in worker.skills" :key="skill.id">{{ skill.name }}</Tag
+          ><Tag v-if="!worker.skills.length">通用能力</Tag>
+        </div>
+        <div class="worker-card-footer">
+          <span>{{ worker.mode === 'demo' ? '本地演示' : worker.modelName }}</span
+          ><span class="card-conversation-action"
+            ><MessageOutlined aria-hidden="true" /> 进入会话</span
+          >
+        </div>
+      </Card>
+    </div>
     <p class="directory-footnote">每位数字人拥有独立的会话，历史消息会自动保存。</p>
   </section>
   <WorkerDialog
