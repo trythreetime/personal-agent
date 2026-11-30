@@ -7,3 +7,4 @@ export * from './errors.js';
 export * from './sessions.js';
 
 export * from './mcp.js';
+export * from './skills.js';

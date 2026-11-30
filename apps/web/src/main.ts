@@ -9,6 +9,7 @@ const router = createRouter({
     { path: '/', component: () => import('./pages/Workers.vue') },
     { path: '/tasks/:id', component: () => import('./pages/Workers.vue') },
     { path: '/mcp', component: () => import('./pages/Mcp.vue') },
+    { path: '/skills', component: () => import('./pages/Skills.vue') },
     { path: '/history', component: () => import('./pages/History.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

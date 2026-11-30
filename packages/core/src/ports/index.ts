@@ -6,6 +6,7 @@ import type {
   TaskDto,
   Usage,
   SessionDto,
+  SkillSource,
 } from '@digital-worker/contracts';
 import type {
   Catalog,
@@ -17,7 +18,22 @@ import type {
   TaskRecord,
   UploadRecord,
   ConversationMessage,
+  Skill,
 } from '../domain/index.js';
+export interface ManagedSkillEntry extends SkillSource {
+  workerIds: string[];
+}
+export interface SkillSettingsState {
+  revision: number;
+  entries: ManagedSkillEntry[];
+}
+export interface SkillSettingsStore {
+  load(): Promise<SkillSettingsState | null>;
+  save(state: SkillSettingsState): Promise<void>;
+}
+export interface SkillCompiler {
+  compile(source: SkillSource): Skill;
+}
 import type { McpServerConfig, McpToolInfo } from '@digital-worker/contracts';
 import type { ToolDefinition } from '../domain/index.js';
 

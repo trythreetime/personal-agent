@@ -383,3 +383,76 @@ test('GitHub 预设校验仓库白名单、发现只读工具并保存数字人�
   await expect(row).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('Skill 管理新增正文与资源、绑定、编辑和刷新恢复，小屏可操作', async ({ page }) => {
+  const id = 'skill-' + crypto.randomUUID().slice(0, 8);
+  const name = '网页项目技能 ' + id;
+  const skillDocument = `---\nname: ${id}\ndisplayName: ${name}\ndescription: 分析项目资料并附来源\n---\n\n# 项目分析\n输出事实、推断和验收标准。`;
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Skill 管理', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Skill 管理', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '新增技能', exact: true }).click();
+  const editor = page.locator('.skill-editor .ant-drawer-content');
+  await editor.getByLabel('SKILL.md', { exact: true }).fill(skillDocument);
+  await editor.getByRole('button', { name: '添加引用资源', exact: true }).click();
+  await editor.getByLabel('资源路径', { exact: true }).fill('references/../secret.md');
+  await editor.getByLabel('资源内容', { exact: true }).fill('仅依据真实资料；未查到时说明范围。');
+  await editor.getByRole('button', { name: '保存技能', exact: true }).click();
+  await expect(editor).toContainText('不允许路径穿越');
+  await editor.getByLabel('资源路径', { exact: true }).fill('references/guide.md');
+  await editor.getByLabel('绑定数字人', { exact: true }).click();
+  await page
+    .locator('.ant-select-dropdown:visible')
+    .getByTitle('需求分析师', { exact: true })
+    .click();
+  await editor.getByLabel('SKILL.md', { exact: true }).click();
+  await editor.getByRole('button', { name: '保存技能', exact: true }).click();
+  await expect(editor).toBeHidden();
+  const row = page.getByRole('row').filter({ hasText: id });
+  await expect(row).toContainText('需求分析师');
+  await expect(row).toContainText('1 个引用资源');
+  const detail = await (await page.request.get('/api/skills/' + id)).json();
+  async function bindings() {
+    const result = await (await page.request.get('/api/workers')).json();
+    return result.items.find((worker: { id: string }) => worker.id === 'requirements-analyst');
+  }
+  expect((await bindings()).skills.map((skill: { id: string }) => skill.id)).toContain(id);
+  expect((await bindings()).tools).toContain('mcp_reference__read_note');
+  await page.reload();
+  await row.getByRole('button', { name: '查看技能 ' + name, exact: true }).click();
+  const modal = page.getByRole('dialog', { name: '技能详情', exact: true });
+  await expect(modal).toContainText('输出事实、推断和验收标准。');
+  await modal.getByRole('tab', { name: 'references/guide.md', exact: true }).click();
+  await expect(modal).toContainText('未查到时说明范围');
+  await modal.getByRole('button', { name: 'Close', exact: true }).click();
+  await row.getByRole('button', { name: '编辑技能 ' + name, exact: true }).click();
+  await expect(editor.getByLabel('资源路径', { exact: true })).toHaveValue('references/guide.md');
+  await editor
+    .getByLabel('SKILL.md', { exact: true })
+    .fill(skillDocument + '\n新增：按优先级排序。');
+  await editor.getByLabel('资源内容', { exact: true }).fill('更新后的资源内容');
+  await editor.getByRole('button', { name: '保存技能', exact: true }).click();
+  await expect(editor).toBeHidden();
+  const updated = await (await page.request.get('/api/skills/' + id)).json();
+  expect(updated.version).not.toBe(detail.version);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await row.getByRole('button', { name: '编辑技能 ' + name, exact: true }).click();
+  await expect(editor.getByLabel('资源内容', { exact: true })).toHaveValue('更新后的资源内容');
+  expect(await editor.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await editor.locator('.ant-select-selection-item-remove').click();
+  await editor.getByRole('button', { name: '保存技能', exact: true }).click();
+  await expect(editor).toBeHidden();
+  await page.reload();
+  await expect(row).toContainText('未绑定数字人');
+  expect((await bindings()).skills.map((skill: { id: string }) => skill.id)).not.toContain(id);
+  expect((await bindings()).skills.map((skill: { id: string }) => skill.id)).toContain(
+    'requirement-analysis',
+  );
+  expect((await bindings()).tools).toContain('mcp_reference__read_note');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  expect(errors).toEqual([]);
+});

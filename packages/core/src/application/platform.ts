@@ -10,6 +10,7 @@ import {
   type Catalog,
   type ToolDefinition,
   type ExecutionSnapshot,
+  type Skill,
 } from '../domain/index.js';
 import type {
   AgentRuntime,
@@ -67,6 +68,44 @@ export class AgentPlatform {
   private rememberTools(tools: ToolDefinition[]) {
     for (const tool of tools)
       if (tool.source) this.toolHistory.set(tool.id + '@' + tool.source.version, tool);
+  }
+  validateSkills(entries: Array<{ skill: Skill; workerIds: string[] }>) {
+    new Registry(entries.map((entry) => entry.skill));
+    for (const entry of entries)
+      for (const id of entry.workerIds) {
+        if (!this.workers.has(id))
+          throw new PlatformError('SKILL_WORKER_NOT_FOUND', '绑定的数字人不存在');
+        const worker = this.workers.get(id);
+        const policy = this.policies.get(worker.permissionPolicyId);
+        const required = [
+          'load_skill',
+          ...(Object.keys(entry.skill.resources).length ? ['read_skill_resource'] : []),
+        ];
+        if (
+          required.some(
+            (tool) => !worker.toolIds.includes(tool) || !policy.allowedToolIds.includes(tool),
+          ) ||
+          (required.includes('read_skill_resource') && !policy.readSkillResources)
+        )
+          throw new PlatformError(
+            'SKILL_TOOLS_NOT_AUTHORIZED',
+            '数字人尚未获得技能读取工具的授权',
+            403,
+          );
+      }
+  }
+  applySkills(entries: Array<{ skill: Skill; workerIds: string[] }>) {
+    this.validateSkills(entries);
+    const skills = entries.map((entry) => entry.skill);
+    const workers = this.workers.all().map((worker) => ({
+      ...worker,
+      skillIds: entries
+        .filter((entry) => entry.workerIds.includes(worker.id))
+        .map((entry) => entry.skill.id),
+    }));
+    this.skills = new Registry(skills);
+    this.workers = new Registry(workers);
+    this.deps.catalog = { ...this.deps.catalog, skills, workers };
   }
   applyMcp(entries: Array<{ serverId: string; workerIds: string[]; tools: ToolDefinition[] }>) {
     const mcpTools = entries.flatMap((entry) => entry.tools);

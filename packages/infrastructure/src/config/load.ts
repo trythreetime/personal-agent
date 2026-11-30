@@ -1,6 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
 import { z } from 'zod';
 import {
@@ -13,6 +12,8 @@ import {
   type Skill,
   PlatformError,
 } from '@digital-worker/core';
+import type { SkillSource } from '@digital-worker/contracts';
+import { LocalSkillCompiler } from './skills.js';
 import { confined } from '../files/store.js';
 
 const settingsSchema = z.object({
@@ -56,6 +57,7 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     workers.push(workerConfigSchema.parse(await yaml(await confined(workerRoot, name))));
   const skillRoot = resolve(root, 'resources/skills');
   const skills: Skill[] = [];
+  const skillSources: SkillSource[] = [];
   for (const e of (await readdir(skillRoot, { withFileTypes: true })).sort((a, b) =>
     a.name.localeCompare(b.name),
   )) {
@@ -64,15 +66,6 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     const content = await readFile(await confined(rootDir, 'SKILL.md'), 'utf8');
     if (Buffer.byteLength(content) > 2_097_152)
       throw new PlatformError('SKILL_TOO_LARGE', '技能正文过大');
-    const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
-    if (!match) throw new PlatformError('INVALID_SKILL', '技能缺少 YAML 元数据');
-    const meta = z
-      .object({
-        name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/),
-        description: z.string().min(1),
-        displayName: z.string().optional(),
-      })
-      .parse(parse(match[1]));
     const refs: Record<string, string> = {};
     for (const dir of ['references', 'assets']) {
       const exists = (await readdir(rootDir)).includes(dir);
@@ -81,16 +74,9 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
       for (const [key, value] of Object.entries(await resources(dirPath)))
         refs[`${dir}/${key}`] = value;
     }
-    skills.push({
-      id: meta.name,
-      name: meta.displayName || meta.name,
-      description: meta.description,
-      body: match[2].trim(),
-      resources: refs,
-      version: createHash('sha256')
-        .update(content + JSON.stringify(refs))
-        .digest('hex'),
-    });
+    const source = { document: content, resources: refs };
+    skillSources.push(source);
+    skills.push(new LocalSkillCompiler().compile(source));
   }
   if (env.AGENT_DEMO_MODE === 'true') {
     models.push({
@@ -115,5 +101,5 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     }),
   );
   new Registry(mcpServers);
-  return { catalog, limits, mcpServers };
+  return { catalog, limits, mcpServers, skillSources };
 }

@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import {
   AgentPlatform,
   McpManagement,
+  SkillManagement,
   managedMcpTokenRef,
   type AgentRuntime,
   type CredentialResolver,
@@ -16,6 +17,8 @@ import {
   builtinTools,
   createLogger,
   LocalMcpSettingsStore,
+  LocalSkillCompiler,
+  LocalSkillSettingsStore,
 } from '@digital-worker/infrastructure';
 import { OpenAIAgentRuntime, McpToolRegistry } from '@digital-worker/agent-runtime';
 
@@ -109,7 +112,20 @@ export async function bootstrap(options: BootstrapOptions) {
     connector,
     platform,
   );
+  const skills = new SkillManagement(
+    new LocalSkillSettingsStore(resolve(dataDir, 'skill-settings.json')),
+    new LocalSkillCompiler(),
+    platform,
+  );
   try {
+    await skills.initialize(
+      loaded.skillSources.map((source, i) => ({
+        ...source,
+        workerIds: catalog.workers
+          .filter((worker) => worker.skillIds.includes(catalog.skills[i]!.id))
+          .map((worker) => worker.id),
+      })),
+    );
     await mcp.initialize(
       loaded.mcpServers.map((config) => ({
         config,
@@ -120,8 +136,9 @@ export async function bootstrap(options: BootstrapOptions) {
       })),
     );
     await platform.start();
-    return { platform, store, limits, logger, mcp };
+    return { platform, store, limits, logger, mcp, skills };
   } catch (error) {
+    await skills.close();
     await mcp.close();
     store.close();
     throw error;

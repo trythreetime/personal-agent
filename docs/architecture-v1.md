@@ -20,11 +20,11 @@
 
 | 能力 | 第一版交付 | 后续扩展 |
 | --- | --- | --- |
-| Web | 数字人卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP 管理 | 数字人、模型与技能配置后台 |
+| Web | 数字人卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP 与 Skill 管理 | 数字人与模型配置后台 |
 | 数字人 | 从配置导入、校验、列表、详情、启停配置 | 网页增删改、岗位模板 |
 | 模型 | 配置注册、按数字人绑定；完成一个真实模型的闭环 | 新增模型协议与供应商适配 |
 | 工具 | 注册、Schema 校验、授权、受控执行、MCP 只读工具 | 写文件、通用 HTTP、其他 Agent |
-| 技能 | 发现元数据、绑定、按需读取正文和引用文件 | 安装、更新、版本管理 |
+| 技能 | 发现元数据、网页新增编辑与绑定、文本资源校验、内容版本与任务快照、按需读取正文和引用文件 | 安装包、历史版本回滚 |
 | Runtime | Agent 构建、SDK 执行、流式事件、超时、取消、轮次限制 | 审批恢复、协作、结构化输出策略 |
 | Session | 多轮业务消息持久化、按数字人隔离、有限历史回放 | SDK 专有运行状态保存与恢复 |
 | 任务记录 | 任务、运行、工具调用、事件、结果持久化 | 自动重试、队列与分布式执行 |
@@ -300,7 +300,7 @@ Core 使用 contracts 中稳定的状态、事件和通用数据 Schema；HTTP �
 | `PlatformStore` | Core ports | infrastructure/database 实现；聚合资源导入、任务、运行、消息、工具记录和事件存储 |
 | 创建任务与终态事务 | PlatformStore 的 createTask 与 finish | Infrastructure 内部完成原子写入，Core 不持有 SQL 事务对象 |
 | `FileStore` | Core ports | infrastructure/files 实现上传存储、读取与工作目录 |
-| 技能发现与快照 | Infrastructure config/load | 启动时加载；后续多来源接入再提取 SkillSource |
+| 技能管理与快照 | Core application/skills、SkillCompiler / SkillSettingsStore ports | Infrastructure config/skills 解析 YAML 与计算版本、config/skill-settings 原子持久化；server/bootstrap 装配，Web 仅依赖 contracts |
 | `CredentialResolver` | Core ports | infrastructure/credentials 实现，仅 Runtime 模型适配器调用 |
 | `Logger` | Core ports | infrastructure/logging 实现 |
 | 模型技能工具注册表 | Core domain 的 Registry | 以不同类型实例注册，启动校验重复 ID 与绑定引用 |
@@ -520,6 +520,8 @@ SSE 使用 `id: seq`、`event: type`、`data: JSON`。服务端每 250 毫秒按
 ### 技能渐进加载
 
 启动扫描仅建立技能 ID、名称、description 与版本索引。ContextBuilder 注入当前数字人已绑定的索引，不一次性注入全部正文。模型通过 `load_skill` 获取正文，再按需用 `read_skill_resource` 获取引用内容；资源路径不隐式授予普通文件访问权限。
+
+Skill 管理使用独立 `/api/skills` 列表、新增以及 `/api/skills/:id` 详情、更新接口，沿用本机 Host/Origin 限制。Core SkillManagement 串行校验全局修订、唯一 ID 与绑定授权，经 SkillCompiler 编译后先原子持久化，再更新平台注册表。初次从 resources/skills 导入，后续从数据目录的 skill-settings.json 恢复。保存立即影响新任务，Task 创建时仍将完整技能及资源写入 ExecutionSnapshot，活动和排队任务不读取可变的配置源。更新技能与 MCP 各自保留另一方绑定。无需修改数据库结构或迁移；网页相对资源路径仅作为受校验的配置键，不用于写入任意文件。
 
 需求分析师的职责指令明确要求该场景先加载需求分析技能、再通过 `read_file` 读取上传文档。真实闭环验收需观察到这两次工具调用，不能通过预先将全文注入提示词跳过工具机制。技能脚本首版不执行。
 

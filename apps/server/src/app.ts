@@ -13,6 +13,8 @@ import {
   mcpWriteSchema,
   mcpProbeSchema,
   mcpRevisionSchema,
+  skillIdSchema,
+  skillWriteSchema,
 } from '@digital-worker/contracts';
 import { bootstrap, type BootstrapOptions } from './bootstrap/index.js';
 import { streamEvents } from './http/sse/index.js';
@@ -89,6 +91,19 @@ export async function createApp(options: BootstrapOptions) {
     }
     if (status >= 500) logger.error({ requestId: request.id, code }, 'HTTP 请求失败');
     reply.code(status).send({ code, message, requestId: request.id });
+  });
+  app.get('/api/skills', async () => services.skills.list());
+  app.get('/api/skills/:id', async (request) => {
+    const { id } = z.object({ id: skillIdSchema }).parse(request.params);
+    return services.skills.detail(id);
+  });
+  app.post('/api/skills', { bodyLimit: 50_331_648 }, async (request, reply) => {
+    const result = await services.skills.save(skillWriteSchema.parse(request.body));
+    return reply.code(201).send(result);
+  });
+  app.put('/api/skills/:id', { bodyLimit: 50_331_648 }, async (request) => {
+    const { id } = z.object({ id: skillIdSchema }).parse(request.params);
+    return services.skills.save(skillWriteSchema.parse(request.body), id);
   });
   app.get('/api/mcp', async () => services.mcp.list());
   app.post('/api/mcp/probe', async (request) =>
@@ -203,6 +218,7 @@ export async function createApp(options: BootstrapOptions) {
     );
   }
   app.addHook('preClose', async () => {
+    await services.skills.close();
     for (const close of connections) close();
     await platform.stop();
   });

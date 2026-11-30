@@ -2,9 +2,11 @@
 
 第一版在此建立 platform.yaml、models.yaml、permissions.yaml 与 mcp.yaml。数字人预设放在 resources/workers，技能放在 resources/skills。
 
-此目录的配置保存凭证引用，例如 `env:OPENAI_API_KEY`，不保存明文密钥。模型、技能与数字人配置由启动流程校验后导入；变更在下次启动生效，活动 Run 使用固定版本。
+此目录的配置保存凭证引用，例如 `env:OPENAI_API_KEY`，不保存明文密钥。模型与数字人配置在下次启动生效；技能预设首次导入后使用网页管理的持久化版本，活动及排队 Run 使用固定快照。
 
 platform.yaml 设置执行轮次、超时与上传限制，models.yaml 包含 DeepSeek 和 OpenAI 预设，permissions.yaml 定义分析师只读策略。缺少模型凭证时允许启动工作台，相关数字人标记为未就绪并禁止提交任务。
+
+`resources/skills` 与 worker.skillIds 是技能和绑定的首次导入种子。之后网页“Skill 管理”新增、编辑正文与引用资源及绑定，原子保存在数据目录的 `skill-settings.json`（0600），对新任务立即生效。修改仓库技能或 YAML 不覆盖已保存配置；新增技能也应通过网页完成。该文件为运行时数据，不提交仓库。技能只能使用数字人已绑定且权限策略允许的读取工具，绑定不会自动授权。
 
 `.env.example` 中的模型名和 Base URL 可覆盖相应预设；自定义模型直接添加配置并修改数字人的 modelId。首版兼容协议工具不启用供应商 strict 扩展。
 

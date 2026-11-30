@@ -15,7 +15,7 @@ import {
   BreadcrumbItem,
   Tag,
 } from 'ant-design-vue';
-import { TeamOutlined, HistoryOutlined, ApiOutlined } from '@ant-design/icons-vue';
+import { TeamOutlined, HistoryOutlined, ApiOutlined, BookOutlined } from '@ant-design/icons-vue';
 import { api } from './lib/api';
 import { uiLocale, uiTheme } from './ui/theme';
 
@@ -24,11 +24,20 @@ const mode = ref('');
 const online = ref(false);
 const collapsed = ref(false);
 const currentSection = computed(() =>
-  route.path === '/history' ? 'history' : route.path === '/mcp' ? 'mcp' : 'workers',
+  route.path === '/history'
+    ? 'history'
+    : route.path === '/mcp'
+      ? 'mcp'
+      : route.path === '/skills'
+        ? 'skills'
+        : 'workers',
 );
 const selectedKeys = computed(() => [currentSection.value]);
 const sectionTitle = computed(
-  () => ({ workers: '数字人', history: '执行记录', mcp: 'MCP 管理' })[currentSection.value],
+  () =>
+    ({ workers: '数字人', history: '执行记录', mcp: 'MCP 管理', skills: 'Skill 管理' })[
+      currentSection.value
+    ],
 );
 onMounted(async () => {
   try {
@@ -70,6 +79,10 @@ onMounted(async () => {
               ><template #icon><ApiOutlined aria-hidden="true" /></template
               ><RouterLink to="/mcp">MCP 管理</RouterLink></MenuItem
             >
+            <MenuItem key="skills"
+              ><template #icon><BookOutlined aria-hidden="true" /></template
+              ><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem
+            >
           </Menu>
         </nav>
         <div v-if="!collapsed" class="sidebar-bottom">
@@ -94,6 +107,7 @@ onMounted(async () => {
               <MenuItem key="workers"><RouterLink to="/">数字人</RouterLink></MenuItem>
               <MenuItem key="history"><RouterLink to="/history">执行记录</RouterLink></MenuItem>
               <MenuItem key="mcp"><RouterLink to="/mcp">MCP 管理</RouterLink></MenuItem>
+              <MenuItem key="skills"><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem>
             </Menu>
           </nav>
           <Tag class="local-badge">LOCAL</Tag>
