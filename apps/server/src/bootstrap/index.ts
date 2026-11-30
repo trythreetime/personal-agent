@@ -4,6 +4,8 @@ import {
   AgentPlatform,
   McpManagement,
   SkillManagement,
+  WorkerManagement,
+  ManagementSettings,
   managedMcpTokenRef,
   type AgentRuntime,
   type CredentialResolver,
@@ -16,9 +18,8 @@ import {
   EnvironmentCredentials,
   builtinTools,
   createLogger,
-  LocalMcpSettingsStore,
   LocalSkillCompiler,
-  LocalSkillSettingsStore,
+  LegacyManagementSettingsLoader,
 } from '@digital-worker/infrastructure';
 import { OpenAIAgentRuntime, McpToolRegistry } from '@digital-worker/agent-runtime';
 
@@ -37,7 +38,6 @@ export async function bootstrap(options: BootstrapOptions) {
   const loaded = await loadConfiguration(root, env);
   const { catalog } = loaded;
   const limits = { ...loaded.limits, ...options.limits };
-  const store = new SqlitePlatformStore(resolve(dataDir, 'platform.sqlite'));
   const files = new LocalFileStore(
     resolve(dataDir, 'uploads'),
     options.dataDir ? resolve(dataDir, 'workspaces') : resolve(root, 'workspaces'),
@@ -85,11 +85,59 @@ export async function bootstrap(options: BootstrapOptions) {
       }
     },
   };
+  const store = new SqlitePlatformStore(resolve(dataDir, 'platform.sqlite'));
+  const settingsStore = store.managementSettings(catalog);
+  let state;
+  try {
+    state = await settingsStore.load();
+    if (!state) {
+      const legacy = new LegacyManagementSettingsLoader(
+        resolve(dataDir, 'management-settings.json'),
+      );
+      state = await legacy.load({
+        workers: {
+          revision: 0,
+          entries: loaded.workerSources.map((worker) => ({
+            ...worker,
+            skillIds: [],
+            mcpServerIds: [],
+            toolIds: worker.toolIds.filter((id) => !id.startsWith('mcp_')),
+          })),
+        },
+        skills: {
+          revision: 0,
+          entries: loaded.skillSources.map((source, i) => ({
+            ...source,
+            workerIds: catalog.workers
+              .filter((worker) => worker.skillIds.includes(catalog.skills[i]!.id))
+              .map((worker) => worker.id),
+          })),
+        },
+        mcp: {
+          revision: 0,
+          secrets: {},
+          entries: loaded.mcpServers.map((config) => ({
+            config,
+            name: config.id === 'reference' ? '内置资料服务' : config.id,
+            workerIds: catalog.workers
+              .filter((worker) => worker.mcpServerIds.includes(config.id))
+              .map((worker) => worker.id),
+          })),
+        },
+      });
+      settingsStore.importSource = legacy.source;
+    }
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+  const settings = new ManagementSettings(settingsStore, state);
   const baseCatalog = {
     ...catalog,
-    workers: catalog.workers.map((worker) => ({
+    workers: state.workers.entries.map((worker) => ({
       ...worker,
       mcpServerIds: [],
+      skillIds: [],
       toolIds: worker.toolIds.filter((id) => !id.startsWith('mcp_')),
     })),
     policies: catalog.policies.map((policy) => ({
@@ -97,47 +145,39 @@ export async function bootstrap(options: BootstrapOptions) {
       allowedToolIds: policy.allowedToolIds.filter((id) => !id.startsWith('mcp_')),
     })),
   };
-  const platform = new AgentPlatform({
-    catalog: baseCatalog,
-    limits,
-    store,
-    files,
-    credentials,
-    logger,
-    runtime,
-    tools: builtinTools(store, files),
-  });
-  const mcp = new McpManagement(
-    new LocalMcpSettingsStore(resolve(dataDir, 'mcp-settings.json')),
-    connector,
-    platform,
-  );
+  let platform: AgentPlatform;
+  try {
+    platform = new AgentPlatform({
+      catalog: baseCatalog,
+      limits,
+      store,
+      files,
+      credentials,
+      logger,
+      runtime,
+      tools: builtinTools(store, files),
+      executionModelId: env.AGENT_DEMO_MODE === 'true' ? 'local-demo' : undefined,
+    });
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+  const mcp = new McpManagement(settings.mcpStore(), connector, platform, settings);
   const skills = new SkillManagement(
-    new LocalSkillSettingsStore(resolve(dataDir, 'skill-settings.json')),
+    settings.skillStore(),
     new LocalSkillCompiler(),
     platform,
+    settings,
   );
+  const workers = new WorkerManagement(settings, platform, skills, mcp);
   try {
-    await skills.initialize(
-      loaded.skillSources.map((source, i) => ({
-        ...source,
-        workerIds: catalog.workers
-          .filter((worker) => worker.skillIds.includes(catalog.skills[i]!.id))
-          .map((worker) => worker.id),
-      })),
-    );
-    await mcp.initialize(
-      loaded.mcpServers.map((config) => ({
-        config,
-        name: config.id === 'reference' ? '内置资料服务' : config.id,
-        workerIds: catalog.workers
-          .filter((worker) => worker.mcpServerIds.includes(config.id))
-          .map((worker) => worker.id),
-      })),
-    );
+    await skills.initialize([]);
+    await mcp.initialize([]);
+    await settings.commit(settings.snapshot());
     await platform.start();
-    return { platform, store, limits, logger, mcp, skills };
+    return { platform, store, limits, logger, mcp, skills, workers };
   } catch (error) {
+    await workers.close();
     await skills.close();
     await mcp.close();
     store.close();

@@ -13,3 +13,49 @@ export const workerDtoSchema = z.object({
   unavailableReason: z.string().nullable(),
 });
 export type WorkerDto = z.infer<typeof workerDtoSchema>;
+
+export const workerIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/);
+export const workerWriteSchema = z
+  .object({
+    id: workerIdSchema,
+    name: z.string().trim().min(1).max(80),
+    role: z.string().trim().min(1).max(120),
+    description: z.string().trim().min(1).max(1000),
+    instructions: z.string().trim().min(1).max(12000),
+    modelId: workerIdSchema,
+    permissionPolicyId: workerIdSchema,
+    status: z.enum(['active', 'disabled']),
+    skillIds: z.array(workerIdSchema).max(100),
+    mcpServerIds: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,23}$/)).max(100),
+    expectedRevision: z.number().int().nonnegative(),
+  })
+  .strict();
+export type WorkerWrite = z.infer<typeof workerWriteSchema>;
+export type WorkerConfigDto = Omit<WorkerWrite, 'expectedRevision'> & { revision: number };
+export interface WorkerListDto {
+  revision: number;
+  items: WorkerDto[];
+}
+export interface WorkerOptionsDto {
+  revision: number;
+  models: Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    ready: boolean;
+    mode: 'demo' | 'live';
+  }>;
+  policies: Array<{
+    id: string;
+    toolIds: string[];
+    readTaskFile: boolean;
+    readSkillResources: boolean;
+  }>;
+  skills: Array<{ id: string; name: string; description: string }>;
+  mcpServers: Array<{
+    id: string;
+    name: string;
+    state: 'ready' | 'disabled' | 'error';
+    toolNames: string[];
+  }>;
+}

@@ -11,6 +11,7 @@ import {
   type ToolDefinition,
   type ExecutionSnapshot,
   type Skill,
+  type Worker,
 } from '../domain/index.js';
 import type {
   AgentRuntime,
@@ -31,6 +32,7 @@ export interface PlatformDependencies {
   credentials: CredentialResolver;
   logger: Logger;
   limits: { maxTurns: number; timeoutMs: number; maxUploadBytes: number };
+  executionModelId?: string;
 }
 export class AgentPlatform {
   private toolHistory = new Map<string, ToolDefinition>();
@@ -69,13 +71,17 @@ export class AgentPlatform {
     for (const tool of tools)
       if (tool.source) this.toolHistory.set(tool.id + '@' + tool.source.version, tool);
   }
-  validateSkills(entries: Array<{ skill: Skill; workerIds: string[] }>) {
+  validateSkills(
+    entries: Array<{ skill: Skill; workerIds: string[] }>,
+    candidates = this.workers.all(),
+  ) {
+    const workers = new Registry(candidates);
     new Registry(entries.map((entry) => entry.skill));
     for (const entry of entries)
       for (const id of entry.workerIds) {
-        if (!this.workers.has(id))
+        if (!workers.has(id))
           throw new PlatformError('SKILL_WORKER_NOT_FOUND', '绑定的数字人不存在');
-        const worker = this.workers.get(id);
+        const worker = workers.get(id);
         const policy = this.policies.get(worker.permissionPolicyId);
         const required = [
           'load_skill',
@@ -93,6 +99,49 @@ export class AgentPlatform {
             403,
           );
       }
+  }
+  workerOptions() {
+    return {
+      models: this.models.all().map((model) => ({
+        id: model.id,
+        name: model.name,
+        enabled: model.enabled,
+        ready:
+          model.enabled &&
+          (model.provider === 'demo' || this.deps.credentials.available(model.apiKeyRef)),
+        mode: model.provider === 'demo' ? ('demo' as const) : ('live' as const),
+      })),
+      policies: this.policies.all().map((policy) => ({
+        id: policy.id,
+        toolIds: policy.allowedToolIds.filter((id) => !id.startsWith('mcp_')),
+        readTaskFile: policy.readTaskFile,
+        readSkillResources: policy.readSkillResources,
+      })),
+    };
+  }
+  validateWorker(worker: Worker) {
+    this.models.get(worker.modelId);
+    const policy = this.policies.get(worker.permissionPolicyId);
+    for (const id of worker.toolIds) {
+      const tool = this.tools.get(id);
+      if (tool.source || !policy.allowedToolIds.includes(id))
+        throw new PlatformError('WORKER_TOOLS_NOT_AUTHORIZED', '数字人工具超出授权范围', 403);
+    }
+  }
+  validateWorkerSkills(worker: Worker, entries: Array<{ skill: Skill; workerIds: string[] }>) {
+    this.validateSkills(entries, [
+      ...this.workers.all().filter((item) => item.id !== worker.id),
+      worker,
+    ]);
+  }
+  applyWorker(worker: Worker) {
+    // Bindings are subsequently applied by the two management services in this same turn.
+    const exists = this.workers.has(worker.id);
+    const workers = exists
+      ? this.workers.all().map((item) => (item.id === worker.id ? worker : item))
+      : [...this.workers.all(), worker];
+    this.workers = new Registry(workers);
+    this.deps.catalog = { ...this.deps.catalog, workers };
   }
   applySkills(entries: Array<{ skill: Skill; workerIds: string[] }>) {
     this.validateSkills(entries);
@@ -151,7 +200,7 @@ export class AgentPlatform {
   }
   listWorkers(): WorkerDto[] {
     return this.workers.all().map((w) => {
-      const model = this.models.get(w.modelId);
+      const model = this.models.get(this.deps.executionModelId ?? w.modelId);
       const ready =
         w.status === 'active' &&
         model.enabled &&
@@ -226,7 +275,7 @@ export class AgentPlatform {
       return previous;
     }
     const worker = this.workers.get(input.workerId);
-    const model = this.models.get(worker.modelId);
+    const model = this.models.get(this.deps.executionModelId ?? worker.modelId);
     if (worker.status !== 'active' || !model.enabled)
       throw new PlatformError('WORKER_DISABLED', '数字人或模型已停用', 409);
     if (model.provider !== 'demo' && !this.deps.credentials.available(model.apiKeyRef))

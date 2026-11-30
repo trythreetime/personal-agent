@@ -4,12 +4,13 @@ import {
   type SkillDetailDto,
   type SkillWrite,
 } from '@digital-worker/contracts';
-import { PlatformError, type Skill } from '../../domain/index.js';
+import { PlatformError, type Skill, type Worker } from '../../domain/index.js';
 import type {
   ManagedSkillEntry,
   SkillCompiler,
   SkillSettingsState,
   SkillSettingsStore,
+  ManagementQueue,
 } from '../../ports/index.js';
 import type { AgentPlatform } from '../platform.js';
 
@@ -22,6 +23,7 @@ export class SkillManagement {
     private store: SkillSettingsStore,
     private compiler: SkillCompiler,
     private platform: AgentPlatform,
+    private queue?: ManagementQueue,
   ) {}
   async initialize(seed: ManagedSkillEntry[]) {
     const next = (await this.store.load()) ?? { revision: 0, entries: seed };
@@ -37,6 +39,16 @@ export class SkillManagement {
   private apply() {
     this.platform.applySkills(
       this.compiled.map((skill, i) => ({ skill, workerIds: this.state.entries[i]!.workerIds })),
+    );
+  }
+  applyState(state: SkillSettingsState) {
+    this.state = state;
+    this.apply();
+  }
+  validateWorkerBindings(worker: Worker, state: SkillSettingsState) {
+    this.platform.validateWorkerSkills(
+      worker,
+      this.compiled.map((skill, i) => ({ skill, workerIds: state.entries[i]!.workerIds })),
     );
   }
   list(): SkillListDto {
@@ -62,7 +74,7 @@ export class SkillManagement {
     });
   }
   save(input: SkillWrite, updateId?: string) {
-    const pending = this.tail.then(async () => {
+    const action = async () => {
       if (this.stopped) throw new PlatformError('SERVICE_STOPPING', '服务正在关闭', 503);
       input = skillWriteSchema.parse(input);
       if (input.expectedRevision !== this.state.revision)
@@ -105,7 +117,8 @@ export class SkillManagement {
       this.compiled = compiled;
       this.apply();
       return this.list();
-    });
+    };
+    const pending = this.queue ? this.queue.run(action) : this.tail.then(action);
     this.tail = pending.then(
       () => {},
       () => {},

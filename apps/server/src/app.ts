@@ -15,6 +15,8 @@ import {
   mcpRevisionSchema,
   skillIdSchema,
   skillWriteSchema,
+  workerWriteSchema,
+  workerIdSchema,
 } from '@digital-worker/contracts';
 import { bootstrap, type BootstrapOptions } from './bootstrap/index.js';
 import { streamEvents } from './http/sse/index.js';
@@ -131,7 +133,19 @@ export async function createApp(options: BootstrapOptions) {
     version: '0.1.0',
     mode: platform.listWorkers().some((w) => w.mode === 'demo') ? 'demo' : 'live',
   }));
-  app.get('/api/workers', async () => ({ items: platform.listWorkers() }));
+  app.get('/api/workers', async () => services.workers.list());
+  app.get('/api/worker-options', async () => services.workers.options());
+  app.get('/api/workers/:id/config', async (request) => {
+    const { id } = z.object({ id: workerIdSchema }).parse(request.params);
+    return services.workers.detail(id);
+  });
+  app.post('/api/workers', async (request, reply) =>
+    reply.code(201).send(await services.workers.save(workerWriteSchema.parse(request.body))),
+  );
+  app.put('/api/workers/:id', async (request) => {
+    const { id } = z.object({ id: workerIdSchema }).parse(request.params);
+    return services.workers.save(workerWriteSchema.parse(request.body), id);
+  });
   app.get('/api/workers/:id', async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const worker = platform.listWorkers().find((w) => w.id === id);
@@ -218,6 +232,7 @@ export async function createApp(options: BootstrapOptions) {
     );
   }
   app.addHook('preClose', async () => {
+    await services.workers.close();
     await services.skills.close();
     for (const close of connections) close();
     await platform.stop();

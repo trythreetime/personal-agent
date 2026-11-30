@@ -10,7 +10,7 @@ SKILL.md 需合法 YAML 元数据：name 为不可更改的唯一 ID，descripti
 
 保存前校验全部内容、ID 与绑定。数字人需要已经具备 load_skill、所需 read_skill_resource 工具与对应权限；绑定技能不自动授予工具权限。无效内容、并发修订冲突或磁盘写入失败均不覆盖原有效配置；界面保留草稿并提示错误。版本是正文文档与排序后资源的 SHA-256 摘要，修改资源也会改变版本，资源顺序不影响版本。并发冲突时关闭编辑器、刷新列表并重新打开，再合并草稿保存。
 
-首次启动从 resources/skills 与 worker.skillIds 导入，之后以本机数据目录的 `skill-settings.json` 为准，0600 权限、临时文件加原子重命名保存。网页编辑不修改仓库中的预设文件，重启会恢复网页版本。仓库预设仍需保持合法，以便启动校验；修改预设不会覆盖已有网页配置。
+首次启动从 resources/skills 与 worker.skillIds 导入，之后以本机数据目录的 `platform.sqlite` 为准，配置与绑定通过事务保存，数据库及其 WAL/SHM 文件使用 0600 权限。网页编辑不修改仓库中的预设文件，重启会恢复网页版本。仓库预设仍需保持合法，以便启动校验；修改预设不会覆盖已有网页配置。
 
 ### 首次启动的文件预设
 
@@ -32,11 +32,13 @@ name 必须为唯一 ID，允许字母、数字、下划线与连字符，长度
 
 在 `resources/workers/analyst.yaml` 或新增的数字人配置中将 `report-writing` 加入 skillIds。数字人还需要绑定 load_skill 和所需资源工具，权限策略也必须允许相应工具。
 
-没有 skill-settings.json 的新数据目录会在启动扫描后导入上述配置，网页显示绑定的技能；已有数据目录应使用网页新增。模型先看到技能索引，调用 load_skill 后才获得正文，引用资料通过 read_skill_resource 加载。已有运行保存固定技能快照，不随资源更新改变。
+没有数据库配置初始化标记或旧 JSON 的新数据目录会在启动扫描后导入上述配置，网页显示绑定的技能；已有数据目录应使用网页新增。模型先看到技能索引，调用 load_skill 后才获得正文，引用资料通过 read_skill_resource 加载。已有运行保存固定技能快照，不随资源更新改变。
 
 ## 新增数字人和模型
 
-复制数字人 YAML，修改唯一 id、身份、职责、modelId、skillIds、toolIds 和 permissionPolicyId，重启即可通过网页选择。
+在数字人页点击“新增数字人”，填写唯一 ID、名称、岗位、用途与职责，选择已有模型和工具权限策略，再绑定技能与 MCP 服务。编辑时 ID 不可修改；停用保留历史会话，保存只影响新任务。MCP 绑定沿用服务级工具白名单，工具范围仍在 MCP 管理中配置。技能绑定不会自动扩大工具或资源权限。
+
+resources/workers 中的 YAML 仅作新数据目录首次导入种子；已有目录通过网页管理，不靠修改 YAML 覆盖。数字人身份、技能、MCP 配置与绑定统一保存在 platform.sqlite 的实体表和关系表中，单次保存使用数据库事务。首次升级按 management-settings.json、旧 skill-settings.json / mcp-settings.json、YAML 预设的顺序选择来源，保留原文件；数据库初始化后不再读取 JSON，损坏时显式报错。表结构与备份说明见 [配置数据库与迁移](configuration-storage.md)。
 
 新增模型写入 config/models.yaml，通过 apiKeyRef 引用环境变量。provider 为 openai 或 openai-compatible，protocol 为 responses 或 chat_completions。兼容服务不要求支持供应商 strict 扩展，Core 始终校验参数。特殊供应商行为在 agent-runtime/models 中增加适配，不放入网页或业务用例。
 
@@ -58,13 +60,13 @@ name 必须为唯一 ID，允许字母、数字、下划线与连字符，长度
 
 打开“MCP 管理”，新增服务并填写 Stdio 命令与逐行参数，或 Streamable HTTP 地址。点击“测试连接”发现工具，选择受支持的只读工具与数字人，再保存。也可先停用保存，稍后完成连接。支持编辑、启停与删除；服务 ID 创建后不可修改，并发修改冲突需刷新重试。探测不会保存配置。
 
-HTTP Bearer 凭证可直接填写，留空保留已有值，或显式清除；接口只返回是否配置，不回显密钥。也可填写 env:变量名引用服务端凭证。直接填写的凭证以明文保存在本机数据目录的 `mcp-settings.json`，权限为 0600，不随代码提交。Stdio 只支持 envRefs 凭证引用。
+HTTP Bearer 凭证可直接填写，留空保留已有值，或显式清除；接口只返回是否配置，不回显密钥。也可填写 env:变量名引用服务端凭证。直接填写的凭证以明文保存在本机 `platform.sqlite` 的内部 mcp_credentials 表，数据库及其 WAL/SHM 文件权限为 0600；这仍是本机明文存储，不等同于加密，不随代码提交。Stdio 只支持 envRefs 凭证引用。
 
 保存后，所选服务工具同步到数字人绑定与 Core 权限策略，新任务立即生效。当前进程内的活动和排队任务继续使用原连接、工具定义和凭证快照；停用、删除或更换凭证不改写已有任务。
 
 ### 初始配置与自定义服务
 
-`config/mcp.yaml` 只在数据目录尚无 `mcp-settings.json` 时导入；之后以网页保存的配置为准，修改 YAML 不覆盖已有设置。首次启动可在 YAML 中增加服务。下面是远程服务配置示例，地址和工具名需要替换为实际服务提供的值：
+`config/mcp.yaml` 只在配置数据库未初始化且没有旧 JSON 配置时导入；之后以网页保存的配置为准，修改 YAML 不覆盖已有设置。首次启动可在 YAML 中增加服务。下面是远程服务配置示例，地址和工具名需要替换为实际服务提供的值：
 
 ```yaml
 - id: docs

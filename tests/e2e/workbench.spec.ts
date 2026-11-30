@@ -134,13 +134,19 @@ test('所有数字人以卡片展示，不同数字人的会话列表独立加�
   await page.route('**/api/workers', async (route) => {
     const response = await route.fetch();
     const body = await response.json();
-    body.items.push({
-      ...body.items[0],
-      id: 'test-writer',
-      name: '报告助理',
-      role: '报告撰写',
-      description: '整理材料并编写报告。',
-    });
+    const analyst = body.items.find(
+      (worker: { id: string }) => worker.id === 'requirements-analyst',
+    );
+    body.items = [
+      analyst,
+      {
+        ...analyst,
+        id: 'test-writer',
+        name: '报告助理',
+        role: '报告撰写',
+        description: '整理材料并编写报告。',
+      },
+    ];
     await route.fulfill({ response, json: body });
   });
   await page.goto('/');
@@ -418,6 +424,7 @@ test('Skill 管理新增正文与资源、绑定、编辑和刷新恢复，小�
   await editor.getByLabel('SKILL.md', { exact: true }).click();
   await editor.getByRole('button', { name: '保存技能', exact: true }).click();
   await expect(editor).toBeHidden();
+  await page.getByRole('textbox', { name: '搜索技能', exact: true }).fill(id);
   const row = page.getByRole('row').filter({ hasText: id });
   await expect(row).toContainText('需求分析师');
   await expect(row).toContainText('1 个引用资源');
@@ -429,6 +436,7 @@ test('Skill 管理新增正文与资源、绑定、编辑和刷新恢复，小�
   expect((await bindings()).skills.map((skill: { id: string }) => skill.id)).toContain(id);
   expect((await bindings()).tools).toContain('mcp_reference__read_note');
   await page.reload();
+  await page.getByRole('textbox', { name: '搜索技能', exact: true }).fill(id);
   await row.getByRole('button', { name: '查看技能 ' + name, exact: true }).click();
   const modal = page.getByRole('dialog', { name: '技能详情', exact: true });
   await expect(modal).toContainText('输出事实、推断和验收标准。');
@@ -453,6 +461,7 @@ test('Skill 管理新增正文与资源、绑定、编辑和刷新恢复，小�
   await editor.getByRole('button', { name: '保存技能', exact: true }).click();
   await expect(editor).toBeHidden();
   await page.reload();
+  await page.getByRole('textbox', { name: '搜索技能', exact: true }).fill(id);
   await expect(row).toContainText('未绑定数字人');
   expect((await bindings()).skills.map((skill: { id: string }) => skill.id)).not.toContain(id);
   expect((await bindings()).skills.map((skill: { id: string }) => skill.id)).toContain(

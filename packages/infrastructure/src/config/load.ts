@@ -78,6 +78,7 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     skillSources.push(source);
     skills.push(new LocalSkillCompiler().compile(source));
   }
+  const workerSources = structuredClone(workers);
   if (env.AGENT_DEMO_MODE === 'true') {
     models.push({
       id: 'local-demo',
@@ -101,5 +102,5 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     }),
   );
   new Registry(mcpServers);
-  return { catalog, limits, mcpServers, skillSources };
+  return { catalog, limits, mcpServers, skillSources, workerSources };
 }

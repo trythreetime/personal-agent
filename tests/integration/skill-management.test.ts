@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdtemp, readFile, stat, rm, rename, mkdir } from 'node:fs/promises';
+import { mkdtemp, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { createApp } from '../../apps/server/src/app.js';
+import { configurationRows, rejectConfigurationWrites } from '../fixtures/configuration.js';
 import {
   emptyUsage,
   AgentPlatform,
@@ -105,7 +106,7 @@ test('技能列表不返回正文，新增/编辑/资源/绑定即时生效，�
   ]);
   const old = (await s.services.app.inject('/api/skills/project-test')).json<SkillDetailDto>();
   expect(old.document).toBe(input(0).document);
-  expect((await stat(join(s.dir, 'skill-settings.json'))).mode & 0o777).toBe(0o600);
+  expect((await stat(join(s.dir, 'platform.sqlite'))).mode & 0o777).toBe(0o600);
   expect((await save(s, 'new', true)).statusCode).toBe(200);
   expect((await list(s)).items.find((item) => item.id === 'project-test')!.version).not.toBe(
     old.version,
@@ -236,12 +237,12 @@ test('技能写接口允许超过普通 API 限制的合法文本，资源更新
   ).not.toBe(detail.version);
 });
 
-test('重复 ID、ID 修改、未知绑定、并发冲突和磁盘失败不覆盖有效配置', async () => {
+test('重复 ID、ID 修改、未知绑定、并发冲突和事务失败不覆盖有效配置', async () => {
   const s = await setup();
   expect((await save(s)).statusCode).toBe(201);
   const current = await list(s);
   expect((await save(s)).statusCode).toBe(409);
-  const original = await readFile(join(s.dir, 'skill-settings.json'), 'utf8');
+  const original = configurationRows(s.dir);
   const renamed = await s.services.app.inject({
     method: 'PUT',
     url: '/api/skills/project-test',
@@ -252,7 +253,7 @@ test('重复 ID、ID 修改、未知绑定、并发冲突和磁盘失败不覆�
   });
   expect(renamed.statusCode).toBe(409);
   expect((await save(s, 'bad', true, ['unknown'])).json().code).toBe('SKILL_WORKER_NOT_FOUND');
-  expect(await readFile(join(s.dir, 'skill-settings.json'), 'utf8')).toBe(original);
+  expect(configurationRows(s.dir)).toEqual(original);
   const results = await Promise.all(
     ['first', 'second'].map((marker) =>
       s.services.app.inject({
@@ -264,16 +265,15 @@ test('重复 ID、ID 修改、未知绑定、并发冲突和磁盘失败不覆�
   );
   expect(results.map((result) => result.statusCode).sort()).toEqual([200, 409]);
   const before = await list(s);
-  const file = join(s.dir, 'skill-settings.json');
-  await rename(file, file + '.backup');
-  await mkdir(file);
+  const persistedBeforeFailure = configurationRows(s.dir);
+  const allowWrites = rejectConfigurationWrites(s.dir, 'skill_resources');
   try {
     expect((await save(s, 'must not apply', true)).statusCode).toBe(500);
     expect(await list(s)).toEqual(before);
     expect((await task(s)).run.output).not.toContain('must not apply');
   } finally {
-    await rm(file, { recursive: true });
-    await rename(file + '.backup', file);
+    allowWrites();
+    expect(configurationRows(s.dir)).toEqual(persistedBeforeFailure);
   }
   const cross = await s.services.app.inject({
     method: 'POST',

@@ -13,6 +13,7 @@ import type {
   McpConnector,
   McpToolBundle,
   ManagedMcpEntry,
+  ManagementQueue,
 } from '../../ports/index.js';
 import type { AgentPlatform } from '../platform.js';
 
@@ -29,6 +30,7 @@ export class McpManagement {
     private store: McpSettingsStore,
     private connector: McpConnector,
     private platform: AgentPlatform,
+    private queue?: ManagementQueue,
   ) {}
   async initialize(seed: ManagedMcpEntry[]) {
     this.state = (await this.store.load()) ?? { revision: 0, entries: seed, secrets: {} };
@@ -102,6 +104,10 @@ export class McpManagement {
       }),
     );
   }
+  applyState(state: McpSettingsState) {
+    this.state = state;
+    this.apply();
+  }
   private draft(input: McpProbe) {
     const entry: ManagedMcpEntry = {
       config: structuredClone(input.config),
@@ -138,10 +144,11 @@ export class McpManagement {
     return { tools: await this.connector.inspect(entry.config, secrets) };
   }
   private serial<T>(action: () => Promise<T>): Promise<T> {
-    const pending = this.tail.then(() => {
+    const perform = () => {
       if (this.stopped) throw new PlatformError('SERVICE_STOPPING', '服务正在关闭', 503);
       return action();
-    });
+    };
+    const pending = this.queue ? this.queue.run(perform) : this.tail.then(perform);
     this.tail = pending.then(
       () => {},
       () => {},

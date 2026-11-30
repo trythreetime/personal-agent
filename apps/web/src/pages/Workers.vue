@@ -2,9 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Badge, Button, Empty, Spin, Space, Table, Tag } from 'ant-design-vue';
-import type { TaskDto, WorkerDto } from '@digital-worker/contracts';
+import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue';
+import type { TaskDto, WorkerDto, WorkerListDto } from '@digital-worker/contracts';
 import { api, describeError } from '../lib/api';
 import WorkerDialog from '../features/workers/WorkerDialog.vue';
+import WorkerEditor from '../features/workers/WorkerEditor.vue';
 import DirectoryPage from '../ui/DirectoryPage.vue';
 import DirectoryCard from '../ui/DirectoryCard.vue';
 
@@ -15,13 +17,15 @@ const search = ref('');
 const loading = ref(true);
 const error = ref('');
 const viewMode = ref<'cards' | 'table'>('cards');
+const editorOpen = ref(false);
+const editingId = ref<string>();
 const columns = [
   { title: '数字人 / 岗位', key: 'identity', width: 210 },
   { title: '说明', dataIndex: 'description', key: 'description' },
   { title: '技能', key: 'skills', width: 200 },
   { title: '模型', key: 'model', width: 130 },
   { title: '状态', key: 'status', width: 100 },
-  { title: '操作', key: 'actions', width: 120 },
+  { title: '操作', key: 'actions', width: 170 },
 ];
 const filtered = computed(() =>
   workers.value.filter((worker) =>
@@ -79,6 +83,14 @@ function changeSession(id: string | null) {
     query: { worker: selected.value.id, ...(id ? { session: id } : {}) },
   });
 }
+function edit(worker?: WorkerDto) {
+  editingId.value = worker?.id;
+  editorOpen.value = true;
+}
+function saved(result: WorkerListDto) {
+  workers.value = result.items;
+  editorOpen.value = false;
+}
 </script>
 <template>
   <DirectoryPage
@@ -97,6 +109,11 @@ function changeSession(id: string | null) {
     :error="error"
     @refresh="loadWorkers"
   >
+    <template #actions
+      ><Button type="primary" @click="edit()"
+        ><template #icon><PlusOutlined aria-hidden="true" /></template>新增数字人</Button
+      ></template
+    >
     <div v-if="loading" class="collection-empty"><Spin tip="正在加载数字人…" /></div>
     <Empty
       v-else-if="!filtered.length"
@@ -110,12 +127,13 @@ function changeSession(id: string | null) {
         :title="worker.name"
         :subtitle="worker.role"
         class="worker-card"
-        role="button"
+        role="article"
         tabindex="0"
-        :aria-label="'打开' + worker.name + '的会话'"
+        :aria-label="'数字人 ' + worker.name"
+        :data-worker-id="worker.id"
         @click="open(worker)"
-        @keydown.enter="open(worker)"
-        @keydown.space.prevent="open(worker)"
+        @keydown.enter.self="open(worker)"
+        @keydown.space.self.prevent="open(worker)"
       >
         <template #icon>{{ worker.name.slice(0, 1) }}</template>
         <template #status
@@ -136,7 +154,24 @@ function changeSession(id: string | null) {
             {{ worker.skills.length }} 项技能</span
           ></template
         >
-        <template #actions><span class="card-conversation-action">进入会话</span></template>
+        <template #actions
+          ><div class="collection-card-actions" @click.stop @keydown.stop>
+            <Button
+              type="link"
+              size="small"
+              class="collection-card-primary"
+              :aria-label="'打开' + worker.name + '的会话'"
+              @click="open(worker)"
+              >进入会话</Button
+            ><Button
+              type="text"
+              size="small"
+              :aria-label="'编辑数字人 ' + worker.name"
+              title="编辑"
+              @click="edit(worker)"
+              ><template #icon><EditOutlined aria-hidden="true" /></template
+            ></Button></div
+        ></template>
       </DirectoryCard>
     </div>
     <Table
@@ -169,18 +204,32 @@ function changeSession(id: string | null) {
             :text="record.status === 'disabled' ? '已停用' : record.ready ? '可用' : '待配置'"
         /></template>
         <template v-else-if="column.key === 'actions'"
-          ><Button
-            type="link"
-            size="small"
-            :aria-label="'打开' + record.name + '的会话'"
-            @click="open(record as WorkerDto)"
-            >进入会话</Button
+          ><Space :size="0"
+            ><Button
+              type="link"
+              size="small"
+              :aria-label="'打开' + record.name + '的会话'"
+              @click="open(record as WorkerDto)"
+              >进入会话</Button
+            ><Button
+              type="link"
+              size="small"
+              :aria-label="'编辑数字人 ' + record.name"
+              @click="edit(record as WorkerDto)"
+              >编辑</Button
+            ></Space
           ></template
         >
       </template>
     </Table>
     <template #note>每位数字人拥有独立的会话，历史消息会自动保存。</template>
   </DirectoryPage>
+  <WorkerEditor
+    v-if="editorOpen"
+    :worker-id="editingId"
+    @close="editorOpen = false"
+    @saved="saved"
+  />
   <WorkerDialog
     v-if="selected"
     :key="selected.id"

@@ -239,20 +239,37 @@ p {
   border: 1px solid #dce5ff;
   flex-shrink: 0;
 }
-.card-conversation-action {
-  color: #365ee9;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  font-size: 13px;
-  font-weight: 500;
-  min-height: 32px;
+.worker-editor-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
 }
-.worker-card:hover .card-conversation-action,
-.worker-card:focus-visible .card-conversation-action {
-  color: #294cd1;
-  text-decoration: underline;
-  text-underline-offset: 4px;
+.worker-editor-hint {
+  color: #8b98ad;
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+.worker-editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.worker-editor-footer > span {
+  color: #8b98ad;
+  font-size: 12px;
+}
+@media (max-width: 600px) {
+  .worker-editor-fields {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .worker-editor-footer {
+    flex-wrap: wrap;
+  }
+  .worker-editor-footer > .ant-space {
+    margin-left: auto;
+  }
 }
 .history-card .ant-card-body {
   padding: 0;

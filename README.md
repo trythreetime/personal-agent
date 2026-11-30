@@ -4,7 +4,7 @@
 
 架构与目录职责见 [第一版架构基线](docs/architecture-v1.md)。该文档定义实现范围、模块依赖、执行流程、数据归属、接口协议和验收条件。
 
-已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。数字人和模型通过配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增与编辑及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。真实模型优先使用 DeepSeek / OpenAI 兼容 Chat Completions，另保留 OpenAI Responses 适配。
+已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。网页支持新增、编辑和启停数字人，配置职责、已有模型及技能/MCP 绑定；模型与权限策略仍通过服务端配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增与编辑及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。真实模型优先使用 DeepSeek / OpenAI 兼容 Chat Completions，另保留 OpenAI Responses 适配。
 
 数字人、MCP 和 Skill 三个目录页统一使用 `apps/web/src/ui/DirectoryPage.vue` 的页头、摘要、搜索/刷新工具栏和底部说明，卡片共用 `DirectoryCard.vue` 的布局与网格样式。默认卡片，可通过共用 `ViewModeSwitch.vue` 切换表格；每页分别记住浏览器中的展示偏好，筛选和业务操作沿用同一数据，MCP 与技能的两种视图复用各自操作组件。浏览器存储不可用时仍可正常切换。
 
@@ -48,7 +48,7 @@ pnpm test:e2e
 
 测试覆盖真实 SDK 对本地兼容接口的多轮历史、多步工具调用、用量与轮次限制，以及会话归属、任务幂等、工具权限、取消、超时、重启恢复、SSE 补读和旧数据库迁移。供应商未返回用量时保存 null，不用零值代替未知值。真实供应商验收与演示测试分别记录。
 
-当前通过类型检查、生产构建、94 项集成测试和 14 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 与 [目录视图验收记录](docs/ui-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
+当前通过类型检查、生产构建、109 项集成测试和 16 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 、[目录视图验收记录](docs/ui-verification.md) 与 [数字人管理验收记录](docs/worker-verification.md)及[配置数据库迁移验收](docs/configuration-database-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
 
 网页验收会构建并启动独立的本机 3101 端口服务，数据保存在 `data/e2e`，结束后自动关闭；不复用日常开发服务。Markdown 结果只允许文本排版标签，不自动加载远程图片或执行脚本。
 
@@ -79,8 +79,10 @@ pnpm test:e2e
 
 ## 自定义能力
 
-打开“Skill 管理”可查看技能正文、引用资源、版本与绑定，新增或编辑 SKILL.md 和文本资源。保存后新任务立即使用新版本，活动及排队任务保留提交时快照；解绑不改写旧任务。资源仅支持 references/assets 下的受限文本相对路径，技能不会自动获得工具权限。resources/skills 只在首次启动时导入，后续以本机数据目录的 skill-settings.json 为准，不会覆盖仓库文件。详细限制见 [扩展说明](docs/extensions.md)。
+在数字人页点击“新增数字人”，或通过卡片/表格的编辑入口配置名称、岗位、用途、职责指令、已有模型与工具权限策略，以及技能和 MCP 绑定。ID 创建后不变；停用保留历史，保存后新任务使用新配置。MCP 绑定沿用服务级工具白名单，技能绑定仍校验所需读取权限。身份、技能、MCP 和绑定统一保存在数据目录的 platform.sqlite，使用事务提交；首次升级优先导入 management-settings.json，再兼容旧 skill-settings.json / mcp-settings.json，保留原文件。数据库初始化后不再读取 JSON。详见 [配置数据库与迁移](docs/configuration-storage.md)。
 
-MCP 已支持 Stdio 与 Streamable HTTP 的只读工具接入。打开“MCP 管理”可新增、测试、编辑、启停或删除服务，选择只读工具并绑定数字人；保存后立即作用于新任务，已有任务保留原快照。`config/mcp.yaml` 仅在本机首次启动时导入，后续配置保存在 `data/mcp-settings.json`（使用自定义数据目录时随之调整）；网页填写的 Bearer 凭证只写不回显，文件权限为 0600。默认需求分析师绑定独立的 reference 资料服务：新建会话点击“查询 MCP 示例资料”并发送，即可查看实际 MCP 调用和资料来源。接入自定义服务见 [扩展说明](docs/extensions.md)。
+打开“Skill 管理”可查看技能正文、引用资源、版本与绑定，新增或编辑 SKILL.md 和文本资源。保存后新任务立即使用新版本，活动及排队任务保留提交时快照；解绑不改写旧任务。资源仅支持 references/assets 下的受限文本相对路径，技能不会自动获得工具权限。resources/skills 只在首次启动时导入，后续以 platform.sqlite 中的技能与引用资源表为准，不会覆盖仓库文件。详细限制见 [扩展说明](docs/extensions.md)。
+
+MCP 已支持 Stdio 与 Streamable HTTP 的只读工具接入。打开“MCP 管理”可新增、测试、编辑、启停或删除服务，选择只读工具并绑定数字人；保存后立即作用于新任务，已有任务保留原快照。`config/mcp.yaml` 仅在本机首次启动时导入，后续配置保存在 `data/platform.sqlite` 的 MCP 配置、白名单和绑定表（使用自定义数据目录时随之调整）；网页填写的 Bearer 凭证存于独立的内部凭证表，只写不回显，数据库及 WAL/SHM 文件权限为 0600。默认需求分析师绑定独立的 reference 资料服务：新建会话点击“查询 MCP 示例资料”并发送，即可查看实际 MCP 调用和资料来源。接入自定义服务见 [扩展说明](docs/extensions.md)。
 
 尚未开放 Shell、人工审批、长期记忆、多数字人协作和 MCP OAuth。

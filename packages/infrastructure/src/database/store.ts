@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { and, asc, count, desc, eq, gt, max, inArray, isNotNull, ne, sql } from 'drizzle-orm';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, chmodSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
   emptyUsage,
@@ -21,15 +21,19 @@ import {
   type SessionDto,
 } from '@digital-worker/contracts';
 import * as s from './schema/index.js';
+import { SqliteManagementSettingsStore } from './management-settings.js';
 
 export class SqlitePlatformStore implements PlatformStore {
   private client;
   private db;
   constructor(path: string) {
     this.client = new Database(path);
+    chmodSync(path, 0o600);
     this.client.pragma('foreign_keys = ON');
     this.client.pragma('journal_mode = WAL');
     this.client.pragma('busy_timeout = 5000');
+    for (const suffix of ['-wal', '-shm'])
+      if (existsSync(path + suffix)) chmodSync(path + suffix, 0o600);
     this.db = drizzle(this.client);
     this.client.exec(
       'CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY, hash TEXT NOT NULL)',
@@ -68,12 +72,19 @@ export class SqlitePlatformStore implements PlatformStore {
       if (this.client.open) this.client.pragma('foreign_keys = ON');
     }
   }
+  managementSettings(catalog: Pick<Catalog, 'models' | 'policies'>) {
+    return new SqliteManagementSettingsStore(this.client, catalog);
+  }
   async importCatalog(c: Catalog) {
     this.db.transaction((tx) => {
       for (const w of c.workers)
         tx.insert(s.workers)
           .values({ id: w.id, data: w })
-          .onConflictDoUpdate({ target: s.workers.id, set: { data: w } })
+          .onConflictDoUpdate({
+            target: s.workers.id,
+            set: { data: w },
+            setWhere: eq(s.workers.managed, false),
+          })
           .run();
       for (const m of c.models)
         tx.insert(s.models)
@@ -88,7 +99,11 @@ export class SqlitePlatformStore implements PlatformStore {
       for (const { body: _, resources: __, ...skill } of c.skills)
         tx.insert(s.skills)
           .values({ id: skill.id, data: skill })
-          .onConflictDoUpdate({ target: s.skills.id, set: { data: skill } })
+          .onConflictDoUpdate({
+            target: s.skills.id,
+            set: { data: skill },
+            setWhere: eq(s.skills.managed, false),
+          })
           .run();
     });
   }
@@ -176,6 +191,16 @@ export class SqlitePlatformStore implements PlatformStore {
           throw new PlatformError('UPLOAD_ALREADY_BOUND', '文件属于其他会话，请重新上传', 409);
       }
       const createdAt = new Date().toISOString();
+      // Managed workers may be created after startup. Keep the FK catalog cache
+      // in the same transaction as the first task, without rewriting old snapshots.
+      tx.insert(s.workers)
+        .values({ id: args.snapshot.worker.id, data: args.snapshot.worker })
+        .onConflictDoUpdate({
+          target: s.workers.id,
+          set: { data: args.snapshot.worker },
+          setWhere: eq(s.workers.managed, false),
+        })
+        .run();
       if (!args.input.sessionId)
         tx.insert(s.sessions)
           .values({ id: args.sessionId, workerId: args.input.workerId, createdAt })

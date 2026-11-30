@@ -1,0 +1,49 @@
+# 配置数据库与迁移
+
+数字人、技能、MCP 和绑定的权威存储为数据目录中的 `platform.sqlite`。默认目录为项目 `data`，`AGENT_DATA_DIR` 可指定其他目录。配置与业务记录位于同一数据库，当前配置和任务提交时的完整快照仍分别保存。
+
+## 表结构
+
+| 表 | 主要字段与约束 |
+| --- | --- |
+| digital_workers | 复用旧表；新增 name、role、description、instructions、modelId、permissionPolicyId、status、builtinToolIds、position、createdAt、updatedAt、managed；模型和策略为外键 |
+| model_configs / permission_policies | 复用现有目录表，仍从服务端配置维护，不新增网页管理功能 |
+| skill_catalog | 复用旧表；新增 name、description、document、version、position、时间与 managed；document 保存原始 SKILL.md，version 为正文和资源内容摘要 |
+| skill_resources | skillId + path 联合主键，保存正文和展示顺序 |
+| worker_skills | workerId + skillId 联合主键，两个外键，按技能保存绑定顺序 |
+| mcp_servers | 名称、transport、connectionConfig、enabled、timeoutMs、configurationRevision、展示顺序与时间；连接参数使用 JSON 列，白名单和绑定独立存表 |
+| mcp_allowed_tools | serverId + toolName 联合主键，保存服务级工具白名单和顺序 |
+| worker_mcp_servers | workerId + serverId 联合主键，两个外键，保存绑定顺序 |
+| mcp_credentials | serverId 唯一外键，保存网页填写的 Bearer 值；内部使用，API 不返回原值 |
+| configuration_state | 固定 id=1，保存三个目录的修订号、首次来源与初始化时间；记录存在即表示配置初始化完成 |
+
+旧 digital_workers / skill_catalog 的 data 列保留为历史目录兼容缓存。managed=1 的记录以新增字段为准，缓存导入和任务创建不更新其 data；配置读取从不依赖该缓存。历史外键引用的数字人行不会删除。Skill 内容加载时复核 ID、名称、描述和版本与原文及资源一致；错误配置不会以旧 JSON 掩盖。
+
+`builtinToolIds` 和可变连接参数适合使用 JSON 列，身份、状态及多对多绑定使用具体字段和关系表。MCP 只持久化连接与授权配置，工具定义仍在运行时发现，Task / Run 保留原有版本快照。工具继续经过 Core 授权入口。
+
+## 保存与并发
+
+Core 仍使用共享管理队列处理三个页面的更新。数据库适配器在一个 IMMEDIATE 事务中检查旧修订，写入身份、技能原文与资料、MCP、凭证和绑定，最后更新配置修订；任意 SQL 失败整体回滚，成功后才发布内存状态。
+
+两个数据库连接写同一配置时，旧修订提交返回 CONFIGURATION_REVISION_CONFLICT，不覆盖先完成的写入。首次初始化竞争也受保护。运行时目录当前保存在服务内存，外部实例写入后需要重启本实例再读取；本次没有增加多实例任务调度。实体 createdAt 保留，updatedAt 在字段变化时更新，不因无变更重启而改变。
+
+## 首次导入
+
+新增 `0003_managed_configuration.sql`，不修改已应用的 0001 / 0002。结构迁移使用原迁移机制，事务内执行并检查外键。
+
+配置初始化按以下顺序进行：
+
+1. configuration_state 已存在：读取数据库，不读取任何 JSON。
+2. 尚未初始化且有 management-settings.json：导入其中的数字人、技能、MCP、绑定、修订和凭证。
+3. 没有统一 JSON：分别读取旧 skill-settings.json 和 mcp-settings.json；缺少的部分使用仓库预设，数字人来自 resources/workers。
+4. 没有旧配置：使用 resources/workers、resources/skills 与 config/mcp.yaml 的预设。
+
+原文件只读取、保留，不再被运行时写入。来源文件存在但损坏时显式报错，未成功导入不会写初始化标记；修正后可重试。空的已初始化配置不会被误判为新部署。
+
+模型和权限策略仍由 config/models.yaml、config/permissions.yaml 维护。模型凭证继续使用环境变量引用；演示模式不覆盖持久化的模型选择。
+
+## 数据保护与备份
+
+数据库和 WAL/SHM 文件使用 0600 权限；mcp_credentials 仍是受限本机明文存储，不等同于加密。API、事件、任务快照和日志不返回凭证原值。
+
+升级前使用 SQLite 在线 backup 或停止服务后完整备份数据库，避免在 WAL 模式下只复制主文件而遗漏已提交数据。保留原 JSON，上传和工作目录继续沿用现有数据目录。恢复时停止服务，使用一致的数据库备份并同时保留上传文件；配置导入成功后，单独恢复 JSON 不会覆盖数据库。数据库迁移和数据备份均不应提交到 Git。

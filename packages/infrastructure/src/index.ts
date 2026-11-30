@@ -8,3 +8,5 @@ export * from './logging/index.js';
 export * from './config/mcp-settings.js';
 export * from './config/skills.js';
 export * from './config/skill-settings.js';
+export * from './config/management-settings.js';
+export * from './database/management-settings.js';

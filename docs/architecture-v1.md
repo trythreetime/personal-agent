@@ -12,7 +12,7 @@
 
 用户打开网页，选择配置好的“需求分析师”，上传 UTF-8 编码的 Markdown 或纯文本需求文档，输入分析要求并提交。数字人按需加载需求分析技能，通过受控文件工具读取文档，执行多步分析；网页显示状态、文本和工具调用。结果与记录持久化，刷新页面或重启服务后可查询已保存的内容。
 
-数字人、MCP 与技能目录页共用 Web UI 的 DirectoryPage 页面骨架、DirectoryCard 卡片骨架与网格/表格样式，统一页头、摘要、搜索/刷新工具栏和底部说明。默认卡片，通过 ViewModeSwitch 切换表格并按页面分别保存浏览器偏好。两种视图共享筛选结果和业务处理函数；MCP 与技能共用各自的操作组件。停用或缺少配置的数字人仍可查看详情与历史，数字人卡片或表格中的“进入会话”打开双栏抽屉，左侧是该数字人的会话，右侧是所选会话的消息与输入框，数字人详情通过上层独立弹框展示；网页增删改数字人暂不开放。
+数字人、MCP 与技能目录页共用 Web UI 的 DirectoryPage 页面骨架、DirectoryCard 卡片骨架与网格/表格样式，统一页头、摘要、搜索/刷新工具栏和底部说明。默认卡片，通过 ViewModeSwitch 切换表格并按页面分别保存浏览器偏好。两种视图共享筛选结果和业务处理函数；MCP 与技能共用各自的操作组件。停用或缺少配置的数字人仍可查看详情与历史，数字人卡片或表格中的“进入会话”打开双栏抽屉，左侧是该数字人的会话，右侧是所选会话的消息与输入框，数字人详情通过上层独立弹框展示；数字人页支持通过编辑抽屉新增、编辑、启停及能力绑定；ID 不可修改，删除暂不开放。
 
 一次发送对应一个 Task 和一个 Run。首次发送创建 Session，追问复用该 Session；会话只能归属一个数字人。同一会话回复期间不能再次提交，其他会话可以排队。服务端同一时间执行一个 Run。
 
@@ -20,8 +20,8 @@
 
 | 能力 | 第一版交付 | 后续扩展 |
 | --- | --- | --- |
-| Web | 数字人卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP 与 Skill 管理 | 数字人与模型配置后台 |
-| 数字人 | 从配置导入、校验、列表、详情、启停配置 | 网页增删改、岗位模板 |
+| Web | 数字人新增/编辑/启停与绑定、卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP 与 Skill 管理 | 模型配置后台 |
+| 数字人 | 首次导入、网页新增/编辑/启停、模型与技能/MCP 绑定、配置校验与任务快照 | 删除、岗位模板 |
 | 模型 | 配置注册、按数字人绑定；完成一个真实模型的闭环 | 新增模型协议与供应商适配 |
 | 工具 | 注册、Schema 校验、授权、受控执行、MCP 只读工具 | 写文件、通用 HTTP、其他 Agent |
 | 技能 | 发现元数据、网页新增编辑与绑定、文本资源校验、内容版本与任务快照、按需读取正文和引用文件 | 安装包、历史版本回滚 |
@@ -191,6 +191,9 @@ personal-agent/
 │   │   │   │   │   └── management.ts
 │   │   │   │   ├── tools/
 │   │   │   │   │   └── invoker.ts
+│   │   │   │   ├── skills/management.ts
+│   │   │   │   ├── workers/management.ts
+│   │   │   │   ├── settings.ts
 │   │   │   │   └── platform.ts
 │   │   │   ├── domain/
 │   │   │   │   └── index.ts
@@ -202,16 +205,21 @@ personal-agent/
 │   └── infrastructure/
 │       ├── migrations/
 │       │   ├── 0001_initial.sql
-│       │   └── 0002_conversations.sql
+│       │   ├── 0002_conversations.sql
+│       │   └── 0003_managed_configuration.sql
 │       ├── src/
 │       │   ├── config/
 │       │   │   ├── load.ts
-│       │   │   └── mcp-settings.ts
+│       │   │   ├── skills.ts
+│       │   │   ├── management-settings.ts  # 旧 JSON 导入
+│       │   │   ├── skill-settings.ts  # 旧配置导入
+│       │   │   └── mcp-settings.ts    # 旧配置导入
 │       │   ├── credentials/
 │       │   │   └── environment.ts
 │       │   ├── database/
 │       │   │   ├── schema/
 │       │   │   │   └── index.ts
+│       │   │   ├── management-settings.ts  # 配置事务存储
 │       │   │   └── store.ts
 │       │   ├── files/
 │       │   │   └── store.ts
@@ -300,7 +308,7 @@ Core 使用 contracts 中稳定的状态、事件和通用数据 Schema；HTTP �
 | `PlatformStore` | Core ports | infrastructure/database 实现；聚合资源导入、任务、运行、消息、工具记录和事件存储 |
 | 创建任务与终态事务 | PlatformStore 的 createTask 与 finish | Infrastructure 内部完成原子写入，Core 不持有 SQL 事务对象 |
 | `FileStore` | Core ports | infrastructure/files 实现上传存储、读取与工作目录 |
-| 技能管理与快照 | Core application/skills、SkillCompiler / SkillSettingsStore ports | Infrastructure config/skills 解析 YAML 与计算版本、config/skill-settings 原子持久化；server/bootstrap 装配，Web 仅依赖 contracts |
+| 技能管理与快照 | Core application/skills、SkillCompiler / SkillSettingsStore ports | Infrastructure config/skills 解析 YAML 与计算版本、database/management-settings 统一事务持久化；server/bootstrap 装配，Web 仅依赖 contracts |
 | `CredentialResolver` | Core ports | infrastructure/credentials 实现，仅 Runtime 模型适配器调用 |
 | `Logger` | Core ports | infrastructure/logging 实现 |
 | 模型技能工具注册表 | Core domain 的 Registry | 以不同类型实例注册，启动校验重复 ID 与绑定引用 |
@@ -356,7 +364,7 @@ Worker 的人格与头像是可选字段，workspace 由服务端根据 workerId
 
 首版能力绑定使用 worker 配置中的 ID 数组，启动校验引用完整性，避免同时维护数组和关联表两套真相。配置文件是数字人、模型、技能与权限的管理来源，数据库保存当前导入版本和历史运行快照；任务、文件绑定、消息和运行数据以数据库为准。工具执行函数只存在于代码注册表，不存入数据库。
 
-运行快照保存所选数字人、模型非敏感配置、权限和绑定技能的正文及资源快照；正文仍需经工具调用才进入模型上下文。技能内容 hash 作为技能版本，Run 中保存的完整配置是运行版本依据。配置或资源更新在下次启动导入，活动 Run 使用已固定版本。MCP 工具保存配置和 Schema 的 hash 与非敏感修订号；网页变更立即作用于新任务，活动和排队任务保留原工具与凭证闭包，重启后拒绝不匹配的旧任务调用。密钥解析结果、回调函数和 SDK 实例不进入快照。
+运行快照保存所选数字人、模型非敏感配置、权限和绑定技能的正文及资源快照；正文仍需经工具调用才进入模型上下文。技能内容 hash 作为技能版本，Run 中保存的完整配置是运行版本依据。数字人、技能及 MCP 的网页配置更新立即作用于新任务；模型和权限策略文件在下次启动导入，活动及排队 Run 使用已固定版本。MCP 工具保存配置和 Schema 的 hash 与非敏感修订号；网页变更立即作用于新任务，活动和排队任务保留原工具与凭证闭包，重启后拒绝不匹配的旧任务调用。密钥解析结果、回调函数和 SDK 实例不进入快照。
 
 ## 七 启动装配与运行生命周期
 
@@ -432,7 +440,10 @@ queued  → running → succeeded
 | 接口 | 语义 |
 | --- | --- |
 | `GET /api/health` | 就绪与非敏感版本信息 |
-| `GET /api/workers` | 所有数字人的安全摘要，包括状态与是否可发送消息 |
+| `GET /api/workers` | 全局配置修订及所有数字人的安全摘要，包括状态与是否可发送消息 |
+| `GET /api/worker-options` | 安全模型摘要、工具权限策略、技能和 MCP 选项；不含凭证与连接参数 |
+| `GET /api/workers/:id/config` | 数字人编辑配置、实际绑定与配置修订 |
+| `POST /api/workers` / `PUT /api/workers/:id` | 按 expectedRevision 新增/编辑/启停数字人及技能/MCP 绑定；冲突返回 409 |
 | `GET /api/workers/:workerId` | 安全详情：身份、能力名称，不含密钥或服务器路径 |
 | `GET /api/mcp` | MCP 配置、绑定、验证状态与工具摘要，凭证只返回是否已保存 |
 | `POST /api/mcp/probe` | 测试草稿连接并发现工具，不保存配置 |
@@ -521,7 +532,7 @@ SSE 使用 `id: seq`、`event: type`、`data: JSON`。服务端每 250 毫秒按
 
 启动扫描仅建立技能 ID、名称、description 与版本索引。ContextBuilder 注入当前数字人已绑定的索引，不一次性注入全部正文。模型通过 `load_skill` 获取正文，再按需用 `read_skill_resource` 获取引用内容；资源路径不隐式授予普通文件访问权限。
 
-Skill 管理使用独立 `/api/skills` 列表、新增以及 `/api/skills/:id` 详情、更新接口，沿用本机 Host/Origin 限制。Core SkillManagement 串行校验全局修订、唯一 ID 与绑定授权，经 SkillCompiler 编译后先原子持久化，再更新平台注册表。初次从 resources/skills 导入，后续从数据目录的 skill-settings.json 恢复。保存立即影响新任务，Task 创建时仍将完整技能及资源写入 ExecutionSnapshot，活动和排队任务不读取可变的配置源。更新技能与 MCP 各自保留另一方绑定。无需修改数据库结构或迁移；网页相对资源路径仅作为受校验的配置键，不用于写入任意文件。
+Skill 管理使用独立 `/api/skills` 列表、新增以及 `/api/skills/:id` 详情、更新接口，沿用本机 Host/Origin 限制。Core SkillManagement 串行校验全局修订、唯一 ID 与绑定授权，经 SkillCompiler 编译后先原子持久化，再更新平台注册表。初次从 resources/skills 导入，后续从 platform.sqlite 的 skill_catalog、skill_resources 与 worker_skills 表恢复。保存立即影响新任务，Task 创建时仍将完整技能及资源写入 ExecutionSnapshot，活动和排队任务不读取可变的配置源。更新技能与 MCP 各自保留另一方绑定。配置存储使用新增 0003 迁移；网页相对资源路径仅作为受校验的配置键，不用于写入任意文件。
 
 需求分析师的职责指令明确要求该场景先加载需求分析技能、再通过 `read_file` 读取上传文档。真实闭环验收需观察到这两次工具调用，不能通过预先将全文注入提示词跳过工具机制。技能脚本首版不执行。
 
@@ -541,11 +552,21 @@ Session 保存多轮用户输入与最终回复。Core 从同一会话已完成�
 
 ### MCP 连接与执行
 
-Infrastructure 从 config/mcp.yaml 读取首次启动的服务种子，后续通过 LocalMcpSettingsStore 原子保存到数据目录的 mcp-settings.json，文件权限为 0600；Core 的 McpManagement 管理连接、白名单、数字人绑定、并发修订与配置快照；Runtime 的 McpToolRegistry 使用 SDK 连接 Stdio / Streamable HTTP。bootstrap 发现所有已启用服务，并将绑定数字人的白名单工具与内置工具一起装配到注册表及权限策略。未直接将原生 mcpServers 暴露给 Agent，所有回调仍经过 authorizedTools。
+Infrastructure 从 config/mcp.yaml 读取首次启动的服务种子，后续通过 SqliteManagementSettingsStore 事务保存到数据目录的 platform.sqlite 的 MCP 配置、白名单、绑定及内部凭证表，数据库及其 WAL/SHM 文件权限为 0600；Core 的 McpManagement 管理连接、白名单、数字人绑定、并发修订与配置快照；Runtime 的 McpToolRegistry 使用 SDK 连接 Stdio / Streamable HTTP。bootstrap 发现所有已启用服务，并将绑定数字人的白名单工具与内置工具一起装配到注册表及权限策略。未直接将原生 mcpServers 暴露给 Agent，所有回调仍经过 authorizedTools。
 
 发现阶段校验工具存在、只读声明与参数约束，不支持的 Schema 拒绝启用保存。每次调用重新连接并核对定义，完成、错误、超时与取消后关闭；平台关闭会中止握手和调用。不自动重试工具执行。远程 isError、非文本与过大结果转为脱敏失败事件。MCP 返回内容只作为工具数据，不具备授予权限的作用。
 
 默认 reference 是独立的官方 SDK 示例服务，只读取两份公开资料。远程服务支持环境变量引用的 Bearer 凭证；Stdio 只传递基础系统变量与显式 envRefs。网页管理支持新增、探测、编辑、启停、删除和数字人绑定，保存后对新任务立即生效。直接填写的 HTTP Bearer 凭证只写不回显，以明文保存在本机权限受限的配置文件中。连接或发现失败时，保存不覆盖有效配置；启动时异常服务被标记为不可用，可在网页修正。首版不包含 OAuth、写工具、Resources/Prompts 和连接池。
+
+### 数字人管理与配置一致性
+
+Core WorkerManagement 负责身份、职责、模型/策略引用、技能和 MCP 绑定的校验；Web WorkerEditor 使用 Ant Design Vue 抽屉，卡片与表格共享保存入口。新增数字人只能选择已注册模型和权限策略，内置工具取自策略白名单；绑定技能仍校验读取工具和资源权限，MCP 采用已有服务级工具白名单，不允许通过 Worker API 注入任意工具、策略或供应商凭证。
+
+数字人身份与两个反向绑定索引必须同时提交，因此 ManagementSettings 为 Worker/Skill/MCP 三个管理用例提供共享串行队列及 ManagementStateStore 端口。Infrastructure SqliteManagementSettingsStore 在同一 SQLite 连接上使用 IMMEDIATE 事务保存实体、资源、白名单、绑定和修订号，成功后才同步发布内存注册表。写入失败整体回滚；提交时在事务内比较原修订号，拒绝其他连接的过期写入。各目录仍保留原修订冲突规则和管理 API。配置列表从内存注册表提供，首版仍按单服务实例运行，不将事务保护视为多实例执行调度支持。
+
+0003_managed_configuration.sql 为 digital_workers 和 skill_catalog 增加托管配置字段，新增 skill_resources、worker_skills、mcp_servers、mcp_allowed_tools、worker_mcp_servers、mcp_credentials 和 configuration_state。旧 data 列仅保留为兼容目录缓存，托管配置读取类型明确的新列与关系表，缓存导入和任务创建不覆盖托管字段。旧会话、任务、上传、消息、事件与快照结构不变；旧迁移不修改。模型与权限策略仍由服务端文件维护，数据库目录为其外键提供对应行。
+
+首次配置初始化优先读取 management-settings.json，其次兼容旧 skill-settings.json / mcp-settings.json，再使用 YAML 预设；迁入过程与初始化标记同一事务提交，旧文件只读取并保留。configuration_state 存在后只读数据库，空配置不重新导入预设，损坏不回退。MCP 网页凭证存入独立内部表，保持只写不回显；数据库及其 WAL/SHM 文件设为 0600，不宣称加密。演示运行时覆盖实际执行模型，不覆盖持久化模型选择。停用阻止新任务，已提交任务继续沿用快照，保留历史。详细字段、迁移和备份方式见 [配置数据库与迁移](configuration-storage.md)。
 
 ## 十二 后续扩展接入位置
 

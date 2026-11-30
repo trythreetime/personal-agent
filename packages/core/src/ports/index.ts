@@ -19,6 +19,7 @@ import type {
   UploadRecord,
   ConversationMessage,
   Skill,
+  Worker,
 } from '../domain/index.js';
 export interface ManagedSkillEntry extends SkillSource {
   workerIds: string[];
@@ -30,6 +31,26 @@ export interface SkillSettingsState {
 export interface SkillSettingsStore {
   load(): Promise<SkillSettingsState | null>;
   save(state: SkillSettingsState): Promise<void>;
+}
+export interface WorkerSettingsState {
+  revision: number;
+  entries: Worker[];
+}
+export interface ManagementState {
+  workers: WorkerSettingsState;
+  skills: SkillSettingsState;
+  mcp: McpSettingsState;
+}
+export interface ManagementStateStore {
+  save(state: ManagementState, expected?: ConfigurationRevisions): Promise<void>;
+}
+export interface ConfigurationRevisions {
+  workers: number;
+  skills: number;
+  mcp: number;
+}
+export interface ManagementQueue {
+  run<T>(action: () => Promise<T>): Promise<T>;
 }
 export interface SkillCompiler {
   compile(source: SkillSource): Skill;

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdtemp, readFile, stat, rm, rename, mkdir } from 'node:fs/promises';
+import { mkdtemp, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { createServer } from 'node:http';
@@ -7,6 +7,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { createApp } from '../../apps/server/src/app.js';
+import {
+  configurationRows,
+  configurationDatabase,
+  rejectConfigurationWrites,
+} from '../fixtures/configuration.js';
 import { emptyUsage, type AgentRuntime } from '../../packages/core/src/index.js';
 import type { McpWrite, McpListDto } from '../../packages/contracts/src/index.js';
 
@@ -178,9 +183,8 @@ test('保存失败、未知数字人、重复 ID、白名单与并发版本冲�
   );
   expect(replies.map((reply) => reply.statusCode).sort()).toEqual([200, 409]);
   const beforeFailure = await list(s);
-  const file = join(s.dir, 'mcp-settings.json');
-  await rename(file, file + '.backup');
-  await mkdir(file);
+  const persistedBeforeFailure = configurationRows(s.dir);
+  const allowWrites = rejectConfigurationWrites(s.dir, 'mcp_allowed_tools');
   try {
     const failed = await s.services.app.inject({
       method: 'PUT',
@@ -190,8 +194,8 @@ test('保存失败、未知数字人、重复 ID、白名单与并发版本冲�
     expect(failed.statusCode).toBe(500);
     expect(await list(s)).toEqual(beforeFailure);
   } finally {
-    await rm(file, { recursive: true });
-    await rename(file + '.backup', file);
+    allowWrites();
+    expect(configurationRows(s.dir)).toEqual(persistedBeforeFailure);
   }
 });
 test('活动任务与排队任务在停用后继续使用原快照，新任务不再获得该服务', async () => {
@@ -297,7 +301,7 @@ test('HTTP 凭证只写不回显，重启后可连接，清除与持久化权限
   const saved = await s.services.app.inject({ method: 'POST', url: '/api/mcp', payload: value });
   expect(saved.statusCode).toBe(201);
   expect(saved.body).not.toContain('saved-fixture-token');
-  expect((await stat(join(s.dir, 'mcp-settings.json'))).mode & 0o777).toBe(0o600);
+  expect((await stat(join(s.dir, 'platform.sqlite'))).mode & 0o777).toBe(0o600);
   await s.restart();
   const current = await list(s);
   const entry = current.items.find((item) => item.config.id === 'private')!;
@@ -331,9 +335,11 @@ test('HTTP 凭证只写不回显，重启后可连接，清除与持久化权限
   expect(
     cleared.json<McpListDto>().items.find((item) => item.config.id === 'private')?.hasManagedToken,
   ).toBe(false);
-  expect(await readFile(join(s.dir, 'mcp-settings.json'), 'utf8')).not.toContain(
-    'saved-fixture-token',
-  );
+  expect(
+    configurationDatabase(s.dir, (db) =>
+      db.prepare('SELECT value FROM mcp_credentials WHERE serverId=?').get('private'),
+    ),
+  ).toBeUndefined();
 });
 test('跨站请求不能配置或启动 MCP 进程', async () => {
   const s = await setup();
