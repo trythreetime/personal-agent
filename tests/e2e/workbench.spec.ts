@@ -1,5 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
 
+async function switchView(page: Page, view: '卡片' | '表格') {
+  const option = page.getByRole('radio', { name: view, exact: true });
+  await page.locator('label').filter({ has: option }).click();
+  await expect(option).toBeChecked();
+}
 async function openWorker(page: Page) {
   await page.getByRole('button', { name: '打开需求分析师的会话', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
@@ -241,6 +246,7 @@ test('MCP 管理页测试连接、新增绑定、编辑、停用和删除，刷�
   await page.goto('/');
   await page.getByRole('link', { name: 'MCP 管理', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'MCP 管理', exact: true })).toBeVisible();
+  await switchView(page, '表格');
   await page.getByRole('button', { name: '新增 MCP', exact: true }).click();
   const editor = page.locator('.ant-drawer-content').filter({
     has: page.getByText('新增 MCP 服务', { exact: true }),
@@ -318,6 +324,7 @@ test('GitHub 预设校验仓库白名单、发现只读工具并保存数字人�
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('/mcp');
+  await switchView(page, '表格');
   await page.getByRole('button', { name: '新增 MCP', exact: true }).click();
   const editor = page.locator('.mcp-editor .ant-drawer-content');
   const repositories = editor.getByLabel('GitHub 仓库白名单');
@@ -393,6 +400,7 @@ test('Skill 管理新增正文与资源、绑定、编辑和刷新恢复，小�
   await page.goto('/');
   await page.getByRole('link', { name: 'Skill 管理', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Skill 管理', exact: true })).toBeVisible();
+  await switchView(page, '表格');
   await page.getByRole('button', { name: '新增技能', exact: true }).click();
   const editor = page.locator('.skill-editor .ant-drawer-content');
   await editor.getByLabel('SKILL.md', { exact: true }).fill(skillDocument);

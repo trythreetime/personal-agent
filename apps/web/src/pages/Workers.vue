@@ -1,22 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import {
-  Alert,
-  Avatar,
-  Badge,
-  Button,
-  Card,
-  Empty,
-  InputSearch,
-  Spin,
-  Tag,
-  TypographyTitle,
-} from 'ant-design-vue';
-import { MessageOutlined } from '@ant-design/icons-vue';
+import { Badge, Button, Empty, Spin, Space, Table, Tag } from 'ant-design-vue';
 import type { TaskDto, WorkerDto } from '@digital-worker/contracts';
 import { api, describeError } from '../lib/api';
 import WorkerDialog from '../features/workers/WorkerDialog.vue';
+import DirectoryPage from '../ui/DirectoryPage.vue';
+import DirectoryCard from '../ui/DirectoryCard.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -24,6 +14,15 @@ const workers = ref<WorkerDto[]>([]);
 const search = ref('');
 const loading = ref(true);
 const error = ref('');
+const viewMode = ref<'cards' | 'table'>('cards');
+const columns = [
+  { title: '数字人 / 岗位', key: 'identity', width: 210 },
+  { title: '说明', dataIndex: 'description', key: 'description' },
+  { title: '技能', key: 'skills', width: 200 },
+  { title: '模型', key: 'model', width: 130 },
+  { title: '状态', key: 'status', width: 100 },
+  { title: '操作', key: 'actions', width: 120 },
+];
 const filtered = computed(() =>
   workers.value.filter((worker) =>
     (worker.name + ' ' + worker.role + ' ' + worker.description)
@@ -82,41 +81,34 @@ function changeSession(id: string | null) {
 }
 </script>
 <template>
-  <section class="page-heading compact-page-heading">
-    <div>
-      <div class="eyebrow">YOUR DIGITAL TEAM</div>
-      <h1>我的数字人</h1>
-      <p>选择一位数字人，开启会话，或继续之前的工作。</p>
-    </div>
-    <Tag class="worker-total">{{ workers.length }} 位数字人</Tag>
-  </section>
-  <section class="worker-directory">
-    <div class="worker-directory-toolbar">
-      <h2>全部数字人 <Badge :count="workers.length" :show-zero="true" color="#8b9bb8" /></h2>
-      <InputSearch
-        v-model:value="search"
-        allow-clear
-        aria-label="搜索数字人"
-        placeholder="搜索数字人或岗位"
-        class="worker-search"
-      />
-    </div>
-    <Alert v-if="error" type="error" show-icon :message="error"
-      ><template #action
-        ><Button size="small" @click="loadWorkers">重新加载</Button></template
-      ></Alert
-    >
-    <div v-if="loading" class="directory-empty"><Spin tip="正在加载数字人…" /></div>
+  <DirectoryPage
+    v-model:search="search"
+    v-model:view-mode="viewMode"
+    eyebrow="YOUR DIGITAL TEAM"
+    title="我的数字人"
+    description="选择一位数字人，开启会话，或继续之前的工作。"
+    section-title="全部数字人"
+    :summary="'共 ' + workers.length + ' 位数字人'"
+    search-label="搜索数字人"
+    search-placeholder="搜索数字人或岗位"
+    refresh-label="刷新数字人列表"
+    preference-key="workers"
+    :loading="loading"
+    :error="error"
+    @refresh="loadWorkers"
+  >
+    <div v-if="loading" class="collection-empty"><Spin tip="正在加载数字人…" /></div>
     <Empty
       v-else-if="!filtered.length"
       :description="search ? '没有找到匹配的数字人' : '暂时没有数字人'"
-      class="directory-empty"
+      class="collection-empty"
     />
-    <div v-else class="worker-grid">
-      <Card
+    <div v-else-if="viewMode === 'cards'" class="collection-grid">
+      <DirectoryCard
         v-for="worker in filtered"
         :key="worker.id"
-        hoverable
+        :title="worker.name"
+        :subtitle="worker.role"
         class="worker-card"
         role="button"
         tabindex="0"
@@ -125,36 +117,70 @@ function changeSession(id: string | null) {
         @keydown.enter="open(worker)"
         @keydown.space.prevent="open(worker)"
       >
-        <div class="worker-card-top">
-          <Avatar :size="40" shape="square" class="directory-avatar">{{
-            worker.name.slice(0, 1)
-          }}</Avatar>
-          <div class="worker-card-identity">
-            <div class="worker-card-title">
-              <TypographyTitle :level="4" class="worker-name">{{ worker.name }}</TypographyTitle>
-              <Badge
-                :status="worker.ready ? 'success' : 'default'"
-                :text="worker.status === 'disabled' ? '已停用' : worker.ready ? '可用' : '待配置'"
-              />
-            </div>
-            <div class="worker-role">{{ worker.role }}</div>
-          </div>
-        </div>
-        <p class="directory-description">{{ worker.description }}</p>
-        <div class="directory-skill-tags">
+        <template #icon>{{ worker.name.slice(0, 1) }}</template>
+        <template #status
+          ><Badge
+            :status="worker.ready ? 'success' : 'default'"
+            :text="worker.status === 'disabled' ? '已停用' : worker.ready ? '可用' : '待配置'"
+        /></template>
+        <p class="collection-card-description" :title="worker.description">
+          {{ worker.description }}
+        </p>
+        <Space wrap :size="[6, 6]" class="collection-card-capabilities">
           <Tag v-for="skill in worker.skills" :key="skill.id">{{ skill.name }}</Tag
           ><Tag v-if="!worker.skills.length">通用能力</Tag>
-        </div>
-        <div class="worker-card-footer">
-          <span>{{ worker.mode === 'demo' ? '本地演示' : worker.modelName }}</span
-          ><span class="card-conversation-action"
-            ><MessageOutlined aria-hidden="true" /> 进入会话</span
-          >
-        </div>
-      </Card>
+        </Space>
+        <template #meta
+          ><span
+            >{{ worker.mode === 'demo' ? '本地演示' : worker.modelName }} ·
+            {{ worker.skills.length }} 项技能</span
+          ></template
+        >
+        <template #actions><span class="card-conversation-action">进入会话</span></template>
+      </DirectoryCard>
     </div>
-    <p class="directory-footnote">每位数字人拥有独立的会话，历史消息会自动保存。</p>
-  </section>
+    <Table
+      v-else
+      class="collection-table"
+      :data-source="filtered"
+      :columns="columns"
+      row-key="id"
+      size="small"
+      :scroll="{ x: 940 }"
+      :pagination="{ pageSize: 10, hideOnSinglePage: true }"
+    >
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'identity'"
+          ><strong>{{ record.name }}</strong>
+          <div class="mcp-secondary">{{ record.role }}</div></template
+        >
+        <template v-else-if="column.key === 'skills'"
+          ><Space wrap :size="[0, 4]"
+            ><Tag v-for="skill in record.skills" :key="skill.id">{{ skill.name }}</Tag
+            ><Tag v-if="!record.skills.length">通用能力</Tag></Space
+          ></template
+        >
+        <template v-else-if="column.key === 'model'">{{
+          record.mode === 'demo' ? '本地演示' : record.modelName
+        }}</template>
+        <template v-else-if="column.key === 'status'"
+          ><Badge
+            :status="record.ready ? 'success' : 'default'"
+            :text="record.status === 'disabled' ? '已停用' : record.ready ? '可用' : '待配置'"
+        /></template>
+        <template v-else-if="column.key === 'actions'"
+          ><Button
+            type="link"
+            size="small"
+            :aria-label="'打开' + record.name + '的会话'"
+            @click="open(record as WorkerDto)"
+            >进入会话</Button
+          ></template
+        >
+      </template>
+    </Table>
+    <template #note>每位数字人拥有独立的会话，历史消息会自动保存。</template>
+  </DirectoryPage>
   <WorkerDialog
     v-if="selected"
     :key="selected.id"

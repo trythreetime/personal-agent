@@ -2,8 +2,8 @@
 import { computed, onMounted, ref } from 'vue';
 import {
   Alert,
+  Badge,
   Button,
-  Card,
   Descriptions,
   DescriptionsItem,
   Drawer,
@@ -14,13 +14,14 @@ import {
   Modal,
   Select,
   Space,
+  Spin,
   Table,
   Tabs,
   TabPane,
   Tag,
   Textarea,
 } from 'ant-design-vue';
-import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue';
+import { BookOutlined, PlusOutlined } from '@ant-design/icons-vue';
 import {
   skillWriteSchema,
   type SkillListDto,
@@ -29,6 +30,9 @@ import {
   type WorkerDto,
 } from '@digital-worker/contracts';
 import { api, describeError } from '../lib/api';
+import DirectoryPage from '../ui/DirectoryPage.vue';
+import DirectoryCard from '../ui/DirectoryCard.vue';
+import SkillActions from '../features/skills/SkillActions.vue';
 
 const data = ref<SkillListDto>({ revision: 0, items: [] });
 const workers = ref<WorkerDto[]>([]);
@@ -45,6 +49,7 @@ const revision = ref(0),
 const resources = ref<Array<{ key: string; path: string; content: string }>>([]);
 const activeResource = ref('');
 const details = ref<SkillDetailDto | null>(null);
+const viewMode = ref<'cards' | 'table'>('cards');
 const columns = [
   { title: '技能', key: 'name', width: 200 },
   { title: '说明', dataIndex: 'description', key: 'description' },
@@ -162,28 +167,75 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="page-heading compact-page-heading">
-    <div>
-      <div class="eyebrow">CAPABILITIES</div>
-      <h1>Skill 管理</h1>
-      <p>编辑技能与引用资料，配置数字人的工作方法。</p>
-    </div>
-    <Button type="primary" @click="edit()"
-      ><template #icon><PlusOutlined aria-hidden="true" /></template>新增技能</Button
+  <DirectoryPage
+    v-model:search="search"
+    v-model:view-mode="viewMode"
+    eyebrow="CAPABILITIES"
+    title="Skill 管理"
+    description="编辑技能与引用资料，配置数字人的工作方法。"
+    section-title="技能库"
+    :summary="'共 ' + data.items.length + ' 项技能'"
+    search-label="搜索技能"
+    search-placeholder="搜索技能"
+    refresh-label="刷新技能列表"
+    preference-key="skills"
+    :loading="loading"
+    :error="error"
+    @refresh="load"
+  >
+    <template #actions
+      ><Button type="primary" @click="edit()"
+        ><template #icon><PlusOutlined aria-hidden="true" /></template>新增技能</Button
+      ></template
     >
-  </section>
-  <Alert v-if="error" :message="error" type="error" show-icon class="page-alert" />
-  <Card title="技能库" class="mcp-table-card" :body-style="{ padding: 0 }">
-    <template #extra
-      ><Space wrap
-        ><Input
-          v-model:value="search"
-          aria-label="搜索技能"
-          placeholder="搜索技能"
-          allow-clear /><Button aria-label="刷新技能列表" :loading="loading" @click="load"
-          ><template #icon><ReloadOutlined aria-hidden="true" /></template></Button></Space
-    ></template>
+    <template v-if="viewMode === 'cards'">
+      <div v-if="loading" class="collection-empty"><Spin tip="正在加载技能…" /></div>
+      <Empty
+        v-else-if="!filtered.length"
+        :description="search ? '没有找到匹配的技能' : '暂无技能，新增技能后即可绑定数字人。'"
+        class="collection-empty"
+      />
+      <div v-else class="collection-grid">
+        <DirectoryCard
+          v-for="item in filtered"
+          :key="item.id"
+          :title="item.name"
+          class="skill-card"
+          role="article"
+          :aria-label="'技能 ' + item.name"
+          :data-skill-id="item.id"
+        >
+          <template #icon><BookOutlined aria-hidden="true" /></template>
+          <template #status
+            ><Badge
+              :status="item.workerIds.length ? 'success' : 'default'"
+              :text="item.workerIds.length ? '已绑定' : '待绑定'"
+          /></template>
+          <p class="collection-card-description" :title="item.description">
+            {{ item.description }}
+          </p>
+          <div class="collection-card-bindings">
+            <span class="collection-card-label">绑定</span
+            ><Space wrap :size="[4, 4]"
+              ><Tag v-for="id in item.workerIds" :key="id">{{ workerName(id) }}</Tag
+              ><span v-if="!item.workerIds.length" class="mcp-secondary">未绑定数字人</span></Space
+            >
+          </div>
+          <template #meta
+            ><span class="collection-card-meta-text" :title="item.id + ' · 版本 ' + item.version">{{
+              item.id
+            }}</span
+            ><span>{{ item.resourcePaths.length }} 份参考资料</span></template
+          >
+          <template #actions>
+            <SkillActions card :name="item.name" @inspect="inspect(item)" @edit="edit(item)" />
+          </template>
+        </DirectoryCard>
+      </div>
+    </template>
     <Table
+      v-else
+      class="collection-table"
       :data-source="filtered"
       :columns="columns"
       row-key="id"
@@ -192,7 +244,10 @@ onMounted(load);
       :scroll="{ x: 800 }"
       :pagination="{ pageSize: 10, hideOnSinglePage: true }"
     >
-      <template #emptyText><Empty description="暂无技能，新增技能后即可绑定数字人。" /></template>
+      <template #emptyText
+        ><Empty
+          :description="search ? '没有找到匹配的技能' : '暂无技能，新增技能后即可绑定数字人。'"
+      /></template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'"
           ><strong>{{ record.name }}</strong>
@@ -209,28 +264,17 @@ onMounted(load);
           <div class="mcp-secondary">{{ record.resourcePaths.length }} 个引用资源</div></template
         >
         <template v-else-if="column.key === 'actions'"
-          ><Space :size="0"
-            ><Button
-              type="link"
-              size="small"
-              :aria-label="'查看技能 ' + record.name"
-              @click="inspect(record as SkillSummaryDto)"
-              >详情</Button
-            ><Button
-              type="link"
-              size="small"
-              :aria-label="'编辑技能 ' + record.name"
-              @click="edit(record as SkillSummaryDto)"
-              >编辑</Button
-            ></Space
-          ></template
-        >
+          ><SkillActions
+            :name="record.name"
+            @inspect="inspect(record as SkillSummaryDto)"
+            @edit="edit(record as SkillSummaryDto)"
+        /></template>
       </template>
     </Table>
-  </Card>
-  <p class="mcp-page-note">
-    保存后新任务立即使用新版本，已有任务保留技能快照。技能只能使用数字人已获授权的工具。
-  </p>
+    <template #note>
+      保存后新任务立即使用新版本，已有任务保留技能快照。技能只能使用数字人已获授权的工具。
+    </template>
+  </DirectoryPage>
 
   <Drawer
     root-class-name="skill-editor"

@@ -6,6 +6,8 @@
 
 已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。数字人和模型通过配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增与编辑及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。真实模型优先使用 DeepSeek / OpenAI 兼容 Chat Completions，另保留 OpenAI Responses 适配。
 
+数字人、MCP 和 Skill 三个目录页统一使用 `apps/web/src/ui/DirectoryPage.vue` 的页头、摘要、搜索/刷新工具栏和底部说明，卡片共用 `DirectoryCard.vue` 的布局与网格样式。默认卡片，可通过共用 `ViewModeSwitch.vue` 切换表格；每页分别记住浏览器中的展示偏好，筛选和业务操作沿用同一数据，MCP 与技能的两种视图复用各自操作组件。浏览器存储不可用时仍可正常切换。
+
 ## 本地运行
 
 需要 Node.js 22.12 或更高版本以及 pnpm 12。首次运行先执行 `pnpm install`。
@@ -46,7 +48,7 @@ pnpm test:e2e
 
 测试覆盖真实 SDK 对本地兼容接口的多轮历史、多步工具调用、用量与轮次限制，以及会话归属、任务幂等、工具权限、取消、超时、重启恢复、SSE 补读和旧数据库迁移。供应商未返回用量时保存 null，不用零值代替未知值。真实供应商验收与演示测试分别记录。
 
-当前通过类型检查、生产构建、94 项集成测试和 9 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md) 与 [MCP 验收记录](docs/mcp-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
+当前通过类型检查、生产构建、94 项集成测试和 14 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 与 [目录视图验收记录](docs/ui-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
 
 网页验收会构建并启动独立的本机 3101 端口服务，数据保存在 `data/e2e`，结束后自动关闭；不复用日常开发服务。Markdown 结果只允许文本排版标签，不自动加载远程图片或执行脚本。
 

@@ -13,17 +13,17 @@ import {
   InputNumber,
   InputPassword,
   Modal,
-  Popconfirm,
   RadioGroup,
   RadioButton,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tag,
   Textarea,
 } from 'ant-design-vue';
-import { ApiOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue';
+import { ApiOutlined, PlusOutlined } from '@ant-design/icons-vue';
 import {
   mcpWriteSchema,
   type McpListDto,
@@ -33,12 +33,16 @@ import {
   type WorkerDto,
 } from '@digital-worker/contracts';
 import { api, describeError } from '../lib/api';
+import DirectoryPage from '../ui/DirectoryPage.vue';
+import DirectoryCard from '../ui/DirectoryCard.vue';
+import McpActions from '../features/mcp/McpActions.vue';
 
 const data = ref<McpListDto>({ revision: 0, items: [] });
 const workers = ref<WorkerDto[]>([]);
 const loading = ref(true);
 const error = ref('');
 const search = ref('');
+const viewMode = ref<'cards' | 'table'>('cards');
 const open = ref(false);
 const editing = ref<string | null>(null);
 const saving = ref(false);
@@ -101,6 +105,34 @@ const toolOptions = computed(() => {
 });
 function workerName(id: string) {
   return workers.value.find((worker) => worker.id === id)?.name ?? id;
+}
+function endpoint(entry: McpServerDto) {
+  return entry.config.transport === 'stdio'
+    ? [entry.config.command, ...entry.config.args].join(' ')
+    : entry.config.url;
+}
+function stateLabel(entry: McpServerDto) {
+  return entry.state === 'ready' ? '已验证' : entry.state === 'error' ? '连接异常' : '已停用';
+}
+function stateColor(entry: McpServerDto) {
+  return entry.state === 'ready' ? 'success' : entry.state === 'error' ? 'error' : 'default';
+}
+function capabilitySummary(entry: McpServerDto) {
+  if (entry.state === 'error') return '连接异常，请检查服务配置后重新验证。';
+  const descriptions = entry.tools
+    .filter((tool) => entry.config.allowedTools.includes(tool.name))
+    .map((tool) => tool.description.replace(/^MCP 只读工具（服务 [^）]+）：/, '').trim())
+    .filter(Boolean);
+  if (descriptions.length)
+    return (
+      descriptions
+        .slice(0, 2)
+        .map((value) => value.slice(0, 100))
+        .join('；') + (descriptions.length > 2 ? '等。' : '')
+    );
+  return entry.config.enabled
+    ? '为数字人提供已配置的外部工具能力。'
+    : '服务已停用，启用并验证后可查看工具能力。';
 }
 async function load() {
   loading.value = true;
@@ -331,47 +363,104 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="page-heading compact-page-heading">
-    <div>
-      <div class="eyebrow">CAPABILITIES</div>
-      <h1>MCP 管理</h1>
-      <p>配置服务连接、选择工具，并绑定到数字人。</p>
-    </div>
-    <Button type="primary" @click="edit()"
-      ><template #icon><PlusOutlined aria-hidden="true" /></template>新增 MCP</Button
+  <DirectoryPage
+    v-model:search="search"
+    v-model:view-mode="viewMode"
+    eyebrow="CAPABILITIES"
+    title="MCP 管理"
+    description="配置服务连接、选择工具，并绑定到数字人。"
+    section-title="MCP 服务"
+    :summary="
+      '共 ' +
+      data.items.length +
+      ' 个服务 · 已启用 ' +
+      enabledCount +
+      ' 个 · 已绑定 ' +
+      boundCount +
+      ' 位数字人'
+    "
+    search-label="搜索 MCP 服务"
+    search-placeholder="搜索名称或 ID"
+    refresh-label="刷新 MCP 列表"
+    preference-key="mcp"
+    :loading="loading"
+    :error="error"
+    @refresh="load"
+  >
+    <template #actions
+      ><Button type="primary" @click="edit()"
+        ><template #icon><PlusOutlined aria-hidden="true" /></template>新增 MCP</Button
+      ></template
     >
-  </section>
-  <div class="mcp-overview">
-    <Card size="small"
-      ><span>服务总数</span><strong>{{ data.items.length }}</strong></Card
-    >
-    <Card size="small"
-      ><span>已启用</span><strong>{{ enabledCount }}</strong></Card
-    >
-    <Card size="small"
-      ><span>已绑定数字人</span><strong>{{ boundCount }}</strong></Card
-    >
-  </div>
-  <Alert v-if="error" :message="error" type="error" show-icon class="page-alert" />
-  <Card class="mcp-table-card">
-    <template #title
-      ><Space><ApiOutlined aria-hidden="true" /> MCP 服务</Space></template
-    >
-    <template #extra
-      ><Space
-        ><Input
-          v-model:value="search"
-          aria-label="搜索 MCP 服务"
-          placeholder="搜索名称或 ID"
-          allow-clear
-          class="mcp-search" /><Button
-          type="text"
-          aria-label="刷新 MCP 列表"
-          :loading="loading"
-          @click="load"
-          ><template #icon><ReloadOutlined aria-hidden="true" /></template></Button></Space
-    ></template>
+    <template v-if="viewMode === 'cards'">
+      <div v-if="loading" class="collection-empty"><Spin tip="正在加载 MCP 服务…" /></div>
+      <Empty
+        v-else-if="!filtered.length"
+        :description="
+          search ? '没有找到匹配的 MCP 服务' : '还没有 MCP 服务，添加连接后即可为数字人提供工具。'
+        "
+        class="collection-empty"
+      />
+      <div v-else class="collection-grid">
+        <DirectoryCard
+          v-for="entry in filtered"
+          :key="entry.config.id"
+          :title="entry.name"
+          class="mcp-service-card"
+          role="article"
+          :aria-label="'MCP 服务 ' + entry.name"
+          :data-mcp-id="entry.config.id"
+        >
+          <template #icon><ApiOutlined aria-hidden="true" /></template>
+          <template #status
+            ><Badge :status="stateColor(entry)" :text="stateLabel(entry)"
+          /></template>
+          <p class="collection-card-description" :title="capabilitySummary(entry)">
+            {{ capabilitySummary(entry) }}
+          </p>
+          <p v-if="entry.error" class="mcp-error-text">{{ entry.error.message }}</p>
+          <div class="collection-card-capabilities">
+            <Tag>{{ entry.config.allowedTools.length }} 个工具</Tag>
+          </div>
+          <div class="collection-card-bindings">
+            <span class="collection-card-label">绑定</span
+            ><Space wrap :size="[4, 4]"
+              ><Tag v-for="id in entry.workerIds" :key="id">{{ workerName(id) }}</Tag
+              ><span v-if="!entry.workerIds.length" class="mcp-secondary">未绑定数字人</span></Space
+            >
+          </div>
+          <template #meta>
+            <span class="collection-card-meta-text" :title="endpoint(entry)"
+              >{{ entry.config.id }} ·
+              {{ entry.config.transport === 'stdio' ? 'Stdio' : 'HTTP' }}</span
+            >
+            <Space :size="6"
+              ><span>启用</span
+              ><Switch
+                size="small"
+                :checked="entry.config.enabled"
+                :aria-label="'启用 ' + entry.name"
+                :loading="busy === entry.config.id"
+                :disabled="Boolean(busy)"
+                @change="(value) => toggle(entry, Boolean(value))"
+            /></Space>
+          </template>
+          <template #actions>
+            <McpActions
+              card
+              :name="entry.name"
+              :disabled="Boolean(busy)"
+              @edit="edit(entry)"
+              @tools="details = entry"
+              @remove="remove(entry)"
+            />
+          </template>
+        </DirectoryCard>
+      </div>
+    </template>
     <Table
+      v-else
+      class="collection-table"
       :columns="columns"
       :data-source="filtered"
       :row-key="(entry: McpServerDto) => entry.config.id"
@@ -381,7 +470,10 @@ onMounted(load);
       :pagination="{ pageSize: 10, hideOnSinglePage: true }"
     >
       <template #emptyText
-        ><Empty description="还没有 MCP 服务，添加连接后即可为数字人提供工具。"
+        ><Empty
+          :description="
+            search ? '没有找到匹配的 MCP 服务' : '还没有 MCP 服务，添加连接后即可为数字人提供工具。'
+          "
       /></template>
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'"
@@ -390,19 +482,8 @@ onMounted(load);
         >
         <template v-else-if="column.key === 'connection'"
           ><Tag>{{ record.config.transport === 'stdio' ? 'Stdio' : 'Streamable HTTP' }}</Tag>
-          <div
-            class="mcp-endpoint"
-            :title="
-              record.config.transport === 'stdio'
-                ? [record.config.command, ...record.config.args].join(' ')
-                : record.config.url
-            "
-          >
-            {{
-              record.config.transport === 'stdio'
-                ? [record.config.command, ...record.config.args].join(' ')
-                : record.config.url
-            }}
+          <div class="mcp-endpoint" :title="endpoint(record as McpServerDto)">
+            {{ endpoint(record as McpServerDto) }}
           </div></template
         >
         <template v-else-if="column.key === 'bindings'"
@@ -414,12 +495,8 @@ onMounted(load);
         >
         <template v-else-if="column.key === 'state'"
           ><Badge
-            :status="
-              record.state === 'ready' ? 'success' : record.state === 'error' ? 'error' : 'default'
-            "
-            :text="
-              record.state === 'ready' ? '已验证' : record.state === 'error' ? '连接异常' : '已停用'
-            "
+            :status="stateColor(record as McpServerDto)"
+            :text="stateLabel(record as McpServerDto)"
           />
           <div v-if="record.error" class="mcp-error-text">{{ record.error.message }}</div></template
         >
@@ -432,33 +509,19 @@ onMounted(load);
             @change="(value) => toggle(record as McpServerDto, Boolean(value))"
         /></template>
         <template v-else-if="column.key === 'actions'"
-          ><Space :size="0"
-            ><Button
-              type="link"
-              size="small"
-              :disabled="Boolean(busy)"
-              :aria-label="'编辑 ' + record.name"
-              @click="edit(record as McpServerDto)"
-              >编辑</Button
-            ><Button type="link" size="small" @click="details = record as McpServerDto">工具</Button
-            ><Popconfirm
-              title="删除这个 MCP 服务？"
-              description="将解除数字人绑定；已有任务保留原配置。"
-              ok-text="删除"
-              cancel-text="取消"
-              @confirm="remove(record as McpServerDto)"
-              ><Button type="link" danger size="small" :disabled="Boolean(busy)"
-                >删除</Button
-              ></Popconfirm
-            ></Space
-          ></template
-        >
+          ><McpActions
+            :name="record.name"
+            :disabled="Boolean(busy)"
+            @edit="edit(record as McpServerDto)"
+            @tools="details = record as McpServerDto"
+            @remove="remove(record as McpServerDto)"
+        /></template>
       </template>
     </Table>
-  </Card>
-  <p class="mcp-page-note">
-    保存后对新任务立即生效。已有任务沿用配置快照，历史会话和调用记录会保留。
-  </p>
+    <template #note>
+      保存后对新任务立即生效。已有任务沿用配置快照，历史会话和调用记录会保留。
+    </template>
+  </DirectoryPage>
 
   <Drawer
     root-class-name="mcp-editor"
