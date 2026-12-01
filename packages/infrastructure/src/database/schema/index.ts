@@ -24,6 +24,7 @@ export const workers = sqliteTable('digital_workers', {
   createdAt: text(),
   updatedAt: text(),
   managed: integer({ mode: 'boolean' }).notNull().default(false),
+  deletedAt: text(),
 });
 export const models = sqliteTable('model_configs', {
   id: text().primaryKey(),
@@ -42,6 +43,7 @@ export const skills = sqliteTable('skill_catalog', {
   createdAt: text(),
   updatedAt: text(),
   managed: integer({ mode: 'boolean' }).notNull().default(false),
+  deletedAt: text(),
 });
 export const policies = sqliteTable('permission_policies', {
   id: text().primaryKey(),
@@ -127,6 +129,7 @@ export const configurationState = sqliteTable('configuration_state', {
   mcpRevision: integer().notNull(),
   importSource: text().notNull(),
   initializedAt: text().notNull(),
+  lastResetId: text(),
 });
 export const sessions = sqliteTable('sessions', {
   id: text().primaryKey(),

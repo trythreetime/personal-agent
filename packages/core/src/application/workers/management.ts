@@ -4,6 +4,8 @@ import {
   type WorkerConfigDto,
   type WorkerListDto,
   type WorkerOptionsDto,
+  type WorkerDeletionPreview,
+  deleteRequestSchema,
 } from '@digital-worker/contracts';
 import { PlatformError, type Worker } from '../../domain/index.js';
 import type { AgentPlatform } from '../platform.js';
@@ -57,6 +59,53 @@ export class WorkerManagement {
         .map((entry) => entry.config.id),
     };
   }
+  async deletionPreview(id: string): Promise<WorkerDeletionPreview> {
+    const worker = this.detail(id);
+    return {
+      id: worker.id,
+      name: worker.name,
+      revision: worker.revision,
+      ...(await this.platform.workerDeletionStats(id)),
+      skillBindings: worker.skillIds.length,
+      mcpBindings: worker.mcpServerIds.length,
+    };
+  }
+  remove(id: string, expectedRevision: number) {
+    return this.settings.run(async () => {
+      if (this.stopped) throw new PlatformError('SERVICE_STOPPING', '服务正在关闭', 503);
+      deleteRequestSchema.parse({ expectedRevision });
+      const next = this.settings.snapshot();
+      if (next.workers.revision !== expectedRevision)
+        throw new PlatformError(
+          'WORKER_REVISION_CONFLICT',
+          '配置或绑定已变化，请刷新后重新确认删除',
+          409,
+        );
+      if (!next.workers.entries.some((worker) => worker.id === id))
+        throw new PlatformError('WORKER_NOT_FOUND', '数字人不存在', 404);
+      next.workers.entries = next.workers.entries.filter((worker) => worker.id !== id);
+      next.workers.revision++;
+      let skillChanged = false,
+        mcpChanged = false;
+      for (const entry of next.skills.entries)
+        if (entry.workerIds.includes(id)) {
+          entry.workerIds = entry.workerIds.filter((value) => value !== id);
+          skillChanged = true;
+        }
+      for (const entry of next.mcp.entries)
+        if (entry.workerIds.includes(id)) {
+          entry.workerIds = entry.workerIds.filter((value) => value !== id);
+          mcpChanged = true;
+        }
+      if (skillChanged) next.skills.revision++;
+      if (mcpChanged) next.mcp.revision++;
+      await this.settings.commit(next);
+      this.platform.removeWorker(id);
+      this.mcp.applyState(next.mcp);
+      this.skills.applyState(next.skills);
+      return this.list();
+    });
+  }
   save(input: WorkerWrite, updateId?: string) {
     return this.settings.run(async () => {
       if (this.stopped) throw new PlatformError('SERVICE_STOPPING', '服务正在关闭', 503);
@@ -73,6 +122,12 @@ export class WorkerManagement {
         throw new PlatformError('WORKER_ID_IMMUTABLE', '数字人不存在或 ID 被修改', 409);
       if (!updateId && index !== -1)
         throw new PlatformError('WORKER_ID_EXISTS', '数字人 ID 已存在', 409);
+      if (!updateId && (await this.settings.isIdRetired('worker', input.id)))
+        throw new PlatformError(
+          'WORKER_ID_RETIRED',
+          '该数字人 ID 已删除并保留历史，请使用新的 ID',
+          409,
+        );
       const policy = this.platform
         .workerOptions()
         .policies.find((entry) => entry.id === input.permissionPolicyId);

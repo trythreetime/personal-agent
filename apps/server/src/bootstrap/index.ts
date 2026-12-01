@@ -6,6 +6,8 @@ import {
   SkillManagement,
   WorkerManagement,
   ManagementSettings,
+  FactoryReset,
+  BackupRestore,
   managedMcpTokenRef,
   type AgentRuntime,
   type CredentialResolver,
@@ -20,6 +22,9 @@ import {
   createLogger,
   LocalSkillCompiler,
   LegacyManagementSettingsLoader,
+  LocalFactoryResetBackup,
+  LocalBackupRecovery,
+  initialManagementState,
 } from '@digital-worker/infrastructure';
 import { OpenAIAgentRuntime, McpToolRegistry } from '@digital-worker/agent-runtime';
 
@@ -38,10 +43,11 @@ export async function bootstrap(options: BootstrapOptions) {
   const loaded = await loadConfiguration(root, env);
   const { catalog } = loaded;
   const limits = { ...loaded.limits, ...options.limits };
-  const files = new LocalFileStore(
-    resolve(dataDir, 'uploads'),
-    options.dataDir ? resolve(dataDir, 'workspaces') : resolve(root, 'workspaces'),
-  );
+  const uploadRoot = resolve(dataDir, 'uploads');
+  const workspaceRoot = options.dataDir
+    ? resolve(dataDir, 'workspaces')
+    : resolve(root, 'workspaces');
+  const files = new LocalFileStore(uploadRoot, workspaceRoot);
   const credentials = new EnvironmentCredentials(env);
   const logger = createLogger();
   const runtime = options.runtime ?? new OpenAIAgentRuntime(credentials);
@@ -87,44 +93,25 @@ export async function bootstrap(options: BootstrapOptions) {
   };
   const store = new SqlitePlatformStore(resolve(dataDir, 'platform.sqlite'));
   const settingsStore = store.managementSettings(catalog);
+  const resetBackup = new LocalFactoryResetBackup(
+    dataDir,
+    uploadRoot,
+    workspaceRoot,
+    (path) => store.backup(path),
+    () => store.lastResetId(),
+  );
+  const defaults = initialManagementState(loaded);
+  const backupRecovery = new LocalBackupRecovery(dataDir, resetBackup, store, catalog);
   let state;
   try {
+    await resetBackup.recover();
+    await backupRecovery.recoverStaging();
     state = await settingsStore.load();
     if (!state) {
       const legacy = new LegacyManagementSettingsLoader(
         resolve(dataDir, 'management-settings.json'),
       );
-      state = await legacy.load({
-        workers: {
-          revision: 0,
-          entries: loaded.workerSources.map((worker) => ({
-            ...worker,
-            skillIds: [],
-            mcpServerIds: [],
-            toolIds: worker.toolIds.filter((id) => !id.startsWith('mcp_')),
-          })),
-        },
-        skills: {
-          revision: 0,
-          entries: loaded.skillSources.map((source, i) => ({
-            ...source,
-            workerIds: catalog.workers
-              .filter((worker) => worker.skillIds.includes(catalog.skills[i]!.id))
-              .map((worker) => worker.id),
-          })),
-        },
-        mcp: {
-          revision: 0,
-          secrets: {},
-          entries: loaded.mcpServers.map((config) => ({
-            config,
-            name: config.id === 'reference' ? '内置资料服务' : config.id,
-            workerIds: catalog.workers
-              .filter((worker) => worker.mcpServerIds.includes(config.id))
-              .map((worker) => worker.id),
-          })),
-        },
-      });
+      state = await legacy.load(defaults);
       settingsStore.importSource = legacy.source;
     }
   } catch (error) {
@@ -170,13 +157,35 @@ export async function bootstrap(options: BootstrapOptions) {
     settings,
   );
   const workers = new WorkerManagement(settings, platform, skills, mcp);
+  const factoryReset = new FactoryReset(
+    settings,
+    platform,
+    store,
+    skills,
+    mcp,
+    resetBackup,
+    defaults,
+    catalog,
+  );
+  const backupRestore = new BackupRestore(
+    settings,
+    platform,
+    store,
+    skills,
+    mcp,
+    resetBackup,
+    backupRecovery,
+    catalog,
+  );
   try {
     await skills.initialize([]);
     await mcp.initialize([]);
     await settings.commit(settings.snapshot());
     await platform.start();
-    return { platform, store, limits, logger, mcp, skills, workers };
+    return { platform, store, limits, logger, mcp, skills, workers, factoryReset, backupRestore };
   } catch (error) {
+    await factoryReset.close();
+    await backupRestore.close();
     await workers.close();
     await skills.close();
     await mcp.close();

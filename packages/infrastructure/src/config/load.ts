@@ -10,6 +10,7 @@ import {
   Registry,
   type Catalog,
   type Skill,
+  type ManagementState,
   PlatformError,
 } from '@digital-worker/core';
 import type { SkillSource } from '@digital-worker/contracts';
@@ -103,4 +104,39 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
   );
   new Registry(mcpServers);
   return { catalog, limits, mcpServers, skillSources, workerSources };
+}
+export function initialManagementState(
+  loaded: Awaited<ReturnType<typeof loadConfiguration>>,
+): ManagementState {
+  return {
+    workers: {
+      revision: 0,
+      entries: loaded.workerSources.map((worker) => ({
+        ...worker,
+        skillIds: [],
+        mcpServerIds: [],
+        toolIds: worker.toolIds.filter((id) => !id.startsWith('mcp_')),
+      })),
+    },
+    skills: {
+      revision: 0,
+      entries: loaded.skillSources.map((source, i) => ({
+        ...source,
+        workerIds: loaded.catalog.workers
+          .filter((worker) => worker.skillIds.includes(loaded.catalog.skills[i]!.id))
+          .map((worker) => worker.id),
+      })),
+    },
+    mcp: {
+      revision: 0,
+      secrets: {},
+      entries: loaded.mcpServers.map((config) => ({
+        config,
+        name: config.id === 'reference' ? '内置资料服务' : config.id,
+        workerIds: loaded.catalog.workers
+          .filter((worker) => worker.mcpServerIds.includes(config.id))
+          .map((worker) => worker.id),
+      })),
+    },
+  };
 }

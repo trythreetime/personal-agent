@@ -11,6 +11,7 @@ const router = createRouter({
     { path: '/mcp', component: () => import('./pages/Mcp.vue') },
     { path: '/skills', component: () => import('./pages/Skills.vue') },
     { path: '/history', component: () => import('./pages/History.vue') },
+    { path: '/settings', component: () => import('./pages/Settings.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 });

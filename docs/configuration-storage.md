@@ -6,18 +6,18 @@
 
 | 表 | 主要字段与约束 |
 | --- | --- |
-| digital_workers | 复用旧表；新增 name、role、description、instructions、modelId、permissionPolicyId、status、builtinToolIds、position、createdAt、updatedAt、managed；模型和策略为外键 |
+| digital_workers | 复用旧表；新增 name、role、description、instructions、modelId、permissionPolicyId、status、builtinToolIds、position、createdAt、updatedAt、managed、deletedAt；模型和策略为外键 |
 | model_configs / permission_policies | 复用现有目录表，仍从服务端配置维护，不新增网页管理功能 |
-| skill_catalog | 复用旧表；新增 name、description、document、version、position、时间与 managed；document 保存原始 SKILL.md，version 为正文和资源内容摘要 |
+| skill_catalog | 复用旧表；新增 name、description、document、version、position、时间、managed 与 deletedAt；document 保存原始 SKILL.md，version 为正文和资源内容摘要 |
 | skill_resources | skillId + path 联合主键，保存正文和展示顺序 |
 | worker_skills | workerId + skillId 联合主键，两个外键，按技能保存绑定顺序 |
 | mcp_servers | 名称、transport、connectionConfig、enabled、timeoutMs、configurationRevision、展示顺序与时间；连接参数使用 JSON 列，白名单和绑定独立存表 |
 | mcp_allowed_tools | serverId + toolName 联合主键，保存服务级工具白名单和顺序 |
 | worker_mcp_servers | workerId + serverId 联合主键，两个外键，保存绑定顺序 |
 | mcp_credentials | serverId 唯一外键，保存网页填写的 Bearer 值；内部使用，API 不返回原值 |
-| configuration_state | 固定 id=1，保存三个目录的修订号、首次来源与初始化时间；记录存在即表示配置初始化完成 |
+| configuration_state | 固定 id=1，保存三个目录的修订号、首次来源、初始化时间和最后一次重置提交 ID；记录存在即表示配置初始化完成 |
 
-旧 digital_workers / skill_catalog 的 data 列保留为历史目录兼容缓存。managed=1 的记录以新增字段为准，缓存导入和任务创建不更新其 data；配置读取从不依赖该缓存。历史外键引用的数字人行不会删除。Skill 内容加载时复核 ID、名称、描述和版本与原文及资源一致；错误配置不会以旧 JSON 掩盖。
+旧 digital_workers / skill_catalog 的 data 列保留为历史目录兼容缓存。managed=1 且 deletedAt 为空的记录以新增字段为准，缓存导入和任务创建不更新其 data；配置读取从不依赖该缓存。历史外键引用的数字人行不会删除。Skill 内容加载时复核 ID、名称、描述和版本与原文及资源一致；错误配置不会以旧 JSON 掩盖。
 
 `builtinToolIds` 和可变连接参数适合使用 JSON 列，身份、状态及多对多绑定使用具体字段和关系表。MCP 只持久化连接与授权配置，工具定义仍在运行时发现，Task / Run 保留原有版本快照。工具继续经过 Core 授权入口。
 
@@ -26,6 +26,14 @@
 Core 仍使用共享管理队列处理三个页面的更新。数据库适配器在一个 IMMEDIATE 事务中检查旧修订，写入身份、技能原文与资料、MCP、凭证和绑定，最后更新配置修订；任意 SQL 失败整体回滚，成功后才发布内存状态。
 
 两个数据库连接写同一配置时，旧修订提交返回 CONFIGURATION_REVISION_CONFLICT，不覆盖先完成的写入。首次初始化竞争也受保护。运行时目录当前保存在服务内存，外部实例写入后需要重启本实例再读取；本次没有增加多实例任务调度。实体 createdAt 保留，updatedAt 在字段变化时更新，不因无变更重启而改变。
+
+## 单项删除与历史
+
+0005_soft_deletion.sql 为 digital_workers 和 skill_catalog 增加可空 deletedAt；0001 至 0004 不修改。删除仍通过 Core 的共享管理队列，校验确认时的目录修订，在同一配置事务标记 deletedAt、managed=0、移除绑定并递增相关修订；失败整体回滚，成功后才发布运行时目录。所有管理更新均保留删除标记，禁止旧 ID 再次写入当前目录。
+
+数字人删除不删除 sessions、tasks、uploads、messages、agent_runs、工具记录及事件；技能删除保留原正文与 skill_resources。已提交的活动及排队任务使用完整快照，不随当前目录删除而改变。新任务拒绝已删除数字人，数据库提交事务再次检查删除标记，防止在途请求留下新任务；原幂等请求可重放已有结果。新任务的技能索引和资源工具无法加载已删除技能。
+
+读取当前配置时过滤删除标记，空目录不会重新导入。历史数字人详情仅返回安全的身份与模型摘要，带 archived=true、ready=false，网页从执行记录或原链接打开只读会话。已删除 ID 保留，旧版仅在历史中存在的数字人 ID 也不可重用，避免历史错归；未提供单项撤销或物理清除功能。全量恢复出厂设置会清空历史与删除标记后重新导入内置配置。验证见 [单项删除验收](deletion-verification.md)。
 
 ## 首次导入
 
@@ -47,3 +55,11 @@ Core 仍使用共享管理队列处理三个页面的更新。数据库适配器
 数据库和 WAL/SHM 文件使用 0600 权限；mcp_credentials 仍是受限本机明文存储，不等同于加密。API、事件、任务快照和日志不返回凭证原值。
 
 升级前使用 SQLite 在线 backup 或停止服务后完整备份数据库，避免在 WAL 模式下只复制主文件而遗漏已提交数据。保留原 JSON，上传和工作目录继续沿用现有数据目录。恢复时停止服务，使用一致的数据库备份并同时保留上传文件；配置导入成功后，单独恢复 JSON 不会覆盖数据库。数据库迁移和数据备份均不应提交到 Git。
+
+## 恢复出厂设置
+
+系统设置分别提供“备份后重置”和“直接重置（不备份）”，共用配置事务并通过 0004 新增的 lastResetId 与文件恢复日志协调。备份模式复制数据库并归档文件，直接模式不复制数据库，文件先在 reset-pending 暂存，提交后清除；提交前失败或中断可回滚，提交后中断在启动时继续清理。旧 JSON 随模式归入备份或清除，已有备份保留，初始化标记保留，恢复后不会再导入旧配置。详情见 [操作与验收](factory-reset.md)。
+
+## 从备份恢复
+
+系统设置支持选择已完成的完整平台备份。源数据库只在私有副本中迁移与校验；先保存当前状态的保护备份，再在同一数据库连接上使用 IMMEDIATE 事务整体替换配置和业务表，保留当前迁移表与服务端模型/权限定义，递增三个配置修订。文件安装摘要与 lastResetId 协调失败回滚和中断恢复；原备份、已有备份和环境配置保留。详情见 [从备份恢复](backup-restore.md)。

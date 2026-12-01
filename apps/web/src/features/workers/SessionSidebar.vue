@@ -10,6 +10,7 @@ defineProps<{
   loading: boolean;
   busy: boolean;
   error: string;
+  readonly?: boolean;
 }>();
 const emit = defineEmits<{ select: [id: string | null]; more: []; retry: [] }>();
 </script>
@@ -20,7 +21,7 @@ const emit = defineEmits<{ select: [id: string | null]; more: []; retry: [] }>()
       ghost
       block
       aria-label="新建会话"
-      :disabled="busy || loading"
+      :disabled="busy || loading || readonly"
       @click="emit('select', null)"
       ><template #icon><PlusOutlined aria-hidden="true" /></template>新建会话</Button
     >

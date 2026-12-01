@@ -28,11 +28,13 @@ import {
   type SkillSummaryDto,
   type SkillDetailDto,
   type WorkerDto,
+  type SkillDeletionPreview,
 } from '@digital-worker/contracts';
 import { api, describeError } from '../lib/api';
 import DirectoryPage from '../ui/DirectoryPage.vue';
 import DirectoryCard from '../ui/DirectoryCard.vue';
 import SkillActions from '../features/skills/SkillActions.vue';
+import DeletionDialog from '../ui/DeletionDialog.vue';
 
 const data = ref<SkillListDto>({ revision: 0, items: [] });
 const workers = ref<WorkerDto[]>([]);
@@ -50,12 +52,16 @@ const resources = ref<Array<{ key: string; path: string; content: string }>>([])
 const activeResource = ref('');
 const details = ref<SkillDetailDto | null>(null);
 const viewMode = ref<'cards' | 'table'>('cards');
+const deletion = ref<SkillDeletionPreview | null>(null);
+const deleting = ref(false),
+  previewing = ref(false),
+  deletionError = ref('');
 const columns = [
   { title: '技能', key: 'name', width: 200 },
   { title: '说明', dataIndex: 'description', key: 'description' },
   { title: '绑定数字人', key: 'workers', width: 180 },
   { title: '版本 / 资源', key: 'version', width: 160 },
-  { title: '操作', key: 'actions', width: 120 },
+  { title: '操作', key: 'actions', width: 170 },
 ];
 const filtered = computed(() =>
   data.value.items.filter((item) =>
@@ -163,6 +169,38 @@ async function save() {
     saving.value = false;
   }
 }
+async function previewDeletion(id: string) {
+  previewing.value = true;
+  deletionError.value = '';
+  try {
+    deletion.value = await api<SkillDeletionPreview>(
+      '/skills/' + encodeURIComponent(id) + '/deletion',
+    );
+  } catch (e) {
+    if (deletion.value) deletionError.value = describeError(e);
+    else error.value = describeError(e);
+  } finally {
+    previewing.value = false;
+  }
+}
+async function removeSkill() {
+  if (!deletion.value || deleting.value) return;
+  deleting.value = true;
+  deletionError.value = '';
+  try {
+    data.value = await api<SkillListDto>('/skills/' + encodeURIComponent(deletion.value.id), {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: deletion.value.revision }),
+    });
+    if (details.value?.id === deletion.value.id) details.value = null;
+    deletion.value = null;
+  } catch (e) {
+    deletionError.value = describeError(e);
+  } finally {
+    deleting.value = false;
+  }
+}
 onMounted(load);
 </script>
 
@@ -228,7 +266,14 @@ onMounted(load);
             ><span>{{ item.resourcePaths.length }} 份参考资料</span></template
           >
           <template #actions>
-            <SkillActions card :name="item.name" @inspect="inspect(item)" @edit="edit(item)" />
+            <SkillActions
+              card
+              :name="item.name"
+              :disabled="deleting || previewing"
+              @inspect="inspect(item)"
+              @edit="edit(item)"
+              @remove="previewDeletion(item.id)"
+            />
           </template>
         </DirectoryCard>
       </div>
@@ -266,6 +311,8 @@ onMounted(load);
         <template v-else-if="column.key === 'actions'"
           ><SkillActions
             :name="record.name"
+            :disabled="deleting || previewing"
+            @remove="previewDeletion(record.id)"
             @inspect="inspect(record as SkillSummaryDto)"
             @edit="edit(record as SkillSummaryDto)"
         /></template>
@@ -276,6 +323,27 @@ onMounted(load);
     </template>
   </DirectoryPage>
 
+  <DeletionDialog
+    v-if="deletion"
+    :open="true"
+    title="删除技能"
+    :name="deletion.name"
+    :identifier="deletion.id"
+    :loading="deleting || previewing"
+    :error="deletionError"
+    @confirm="removeSkill"
+    @cancel="deletion = null"
+    @refresh="previewDeletion(deletion.id)"
+  >
+    <p>
+      将移除此技能的活动配置及 {{ deletion.resourceCount }} 份参考资料，并解除
+      {{ deletion.workers.length }} 位数字人的绑定。
+    </p>
+    <Space v-if="deletion.workers.length" wrap :size="[4, 4]"
+      ><Tag v-for="worker in deletion.workers" :key="worker.id">{{ worker.name }}</Tag></Space
+    >
+    <p>已提交的任务及历史结果保留原技能快照，不受此次删除影响。删除后该 ID 将保留。</p>
+  </DeletionDialog>
   <Drawer
     root-class-name="skill-editor"
     :open="open"

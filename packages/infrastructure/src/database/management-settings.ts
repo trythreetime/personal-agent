@@ -8,6 +8,7 @@ import {
 } from '@digital-worker/core';
 import { managementStateSchema } from '../config/management-settings.js';
 import { LocalSkillCompiler } from '../config/skills.js';
+import type { ResetStatistics } from '@digital-worker/contracts';
 
 type Row = Record<string, unknown>;
 export class SqliteManagementSettingsStore implements ManagementStateStore {
@@ -20,6 +21,18 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
   private rows(sql: string, ...args: unknown[]): Row[] {
     return this.client.prepare(sql).all(...args) as Row[];
   }
+  async isIdRetired(kind: 'worker' | 'skill', id: string) {
+    const table = kind === 'worker' ? 'digital_workers' : 'skill_catalog';
+    const history =
+      kind === 'worker'
+        ? ' OR (managed=0 AND EXISTS(SELECT 1 FROM sessions WHERE sessions.workerId=digital_workers.id))'
+        : '';
+    return Boolean(
+      this.client
+        .prepare(`SELECT id FROM ${table} WHERE id=? AND (deletedAt IS NOT NULL${history})`)
+        .get(id),
+    );
+  }
   async load(): Promise<ManagementState | null> {
     try {
       // A read transaction prevents mixed sections if another connection commits.
@@ -29,7 +42,7 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
           | undefined;
         if (!marker) return null;
         const workers = this.rows(
-          'SELECT * FROM digital_workers WHERE managed=1 ORDER BY position,id',
+          'SELECT * FROM digital_workers WHERE managed=1 AND deletedAt IS NULL ORDER BY position,id',
         ).map((row) => ({
           id: row.id,
           name: row.name,
@@ -44,7 +57,7 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
           mcpServerIds: [],
         }));
         const skills = this.rows(
-          'SELECT * FROM skill_catalog WHERE managed=1 ORDER BY position,id',
+          'SELECT * FROM skill_catalog WHERE managed=1 AND deletedAt IS NULL ORDER BY position,id',
         ).map((row) => {
           const source = {
             document: String(row.document),
@@ -109,7 +122,14 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
       throw new PlatformError('MANAGEMENT_SETTINGS_INVALID', '数据库配置无法读取，请检查数据库');
     }
   }
-  async save(input: ManagementState, expected?: ConfigurationRevisions) {
+  async save(
+    input: ManagementState,
+    expected?: ConfigurationRevisions,
+    options?: {
+      factoryResetId: string;
+      expectedStatistics: Pick<ResetStatistics, 'sessions' | 'tasks' | 'uploads'>;
+    },
+  ) {
     try {
       const state = managementStateSchema.parse(input);
       const compiled = state.skills.entries.map((entry) => new LocalSkillCompiler().compile(entry));
@@ -132,6 +152,54 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
               409,
             );
           const now = new Date().toISOString();
+          if (options) {
+            for (const table of ['sessions', 'tasks', 'uploads'] as const) {
+              const count = (
+                this.client.prepare(`SELECT count(*) AS count FROM ${table}`).get() as {
+                  count: number;
+                }
+              ).count;
+              if (count !== options.expectedStatistics[table])
+                throw new PlatformError(
+                  'RESET_PREVIEW_CHANGED',
+                  '数据数量已变化，请刷新重置范围后重新确认',
+                  409,
+                );
+            }
+            if (!/^factory-reset-[0-9TZ-]+-[a-f0-9-]{36}$/.test(options.factoryResetId))
+              throw new Error('Invalid reset ID');
+            if (
+              this.client
+                .prepare("SELECT id FROM agent_runs WHERE status IN ('queued','running') LIMIT 1")
+                .get()
+            )
+              throw new PlatformError(
+                'RESET_BUSY',
+                '有活动或排队任务，请结束后再恢复出厂设置',
+                409,
+              );
+            this.client.prepare('UPDATE uploads SET taskId=NULL').run();
+            for (const table of [
+              'tool_calls',
+              'run_events',
+              'messages',
+              'agent_runs',
+              'tasks',
+              'sessions',
+              'uploads',
+              'worker_skills',
+              'worker_mcp_servers',
+              'skill_resources',
+              'mcp_allowed_tools',
+              'mcp_credentials',
+              'mcp_servers',
+              'digital_workers',
+              'skill_catalog',
+              'model_configs',
+              'permission_policies',
+            ])
+              this.client.prepare(`DELETE FROM ${table}`).run();
+          }
           const insertModel = this.client.prepare(
             'INSERT INTO model_configs(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
           );
@@ -141,6 +209,30 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
           );
           for (const policy of this.catalog.policies)
             insertPolicy.run(policy.id, JSON.stringify(policy));
+
+          for (const [kind, table, ids] of [
+            ['worker', 'digital_workers', new Set(state.workers.entries.map((entry) => entry.id))],
+            ['skill', 'skill_catalog', new Set(compiled.map((entry) => entry.id))],
+          ] as const) {
+            for (const id of ids)
+              if (
+                this.client
+                  .prepare(`SELECT id FROM ${table} WHERE id=? AND deletedAt IS NOT NULL`)
+                  .get(id)
+              )
+                throw new PlatformError(
+                  kind === 'worker' ? 'WORKER_ID_RETIRED' : 'SKILL_ID_RETIRED',
+                  '该 ID 已删除，请使用新的 ID',
+                  409,
+                );
+            const mark = this.client.prepare(
+              `UPDATE ${table} SET deletedAt=?,updatedAt=?,managed=0 WHERE id=?`,
+            );
+            for (const row of this.rows(
+              `SELECT id FROM ${table} WHERE managed=1 AND deletedAt IS NULL`,
+            ))
+              if (!ids.has(String(row.id))) mark.run(now, now, row.id);
+          }
 
           // Never delete worker rows: historical sessions and tasks still reference them.
           this.client.prepare('UPDATE digital_workers SET managed=0 WHERE managed=1').run();
@@ -189,11 +281,15 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
           for (const table of [
             'worker_skills',
             'worker_mcp_servers',
-            'skill_resources',
             'mcp_allowed_tools',
             'mcp_credentials',
           ])
             this.client.prepare(`DELETE FROM ${table}`).run();
+          this.client
+            .prepare(
+              'DELETE FROM skill_resources WHERE skillId IN (SELECT id FROM skill_catalog WHERE managed=1)',
+            )
+            .run();
           const skillBinding = this.client.prepare(
             'INSERT INTO worker_skills(workerId,skillId,position) VALUES(?,?,?)',
           );
@@ -244,8 +340,8 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
             credentialInsert.run(id, value);
           this.client
             .prepare(
-              `INSERT INTO configuration_state(id,workersRevision,skillsRevision,mcpRevision,importSource,initializedAt) VALUES(1,?,?,?,?,?)
-          ON CONFLICT(id) DO UPDATE SET workersRevision=excluded.workersRevision,skillsRevision=excluded.skillsRevision,mcpRevision=excluded.mcpRevision`,
+              `INSERT INTO configuration_state(id,workersRevision,skillsRevision,mcpRevision,importSource,initializedAt,lastResetId) VALUES(1,?,?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET workersRevision=excluded.workersRevision,skillsRevision=excluded.skillsRevision,mcpRevision=excluded.mcpRevision,lastResetId=coalesce(excluded.lastResetId,configuration_state.lastResetId)`,
             )
             .run(
               state.workers.revision,
@@ -253,6 +349,7 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
               state.mcp.revision,
               this.importSource,
               now,
+              options?.factoryResetId ?? null,
             );
         })
         .immediate();

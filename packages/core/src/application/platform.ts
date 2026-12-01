@@ -45,6 +45,8 @@ export class AgentPlatform {
   private dispatching: Promise<void> | null = null;
   private tick: ReturnType<typeof setInterval> | null = null;
   private stopped = true;
+  private maintenance = false;
+  private inputOperations = 0;
   constructor(private deps: PlatformDependencies) {
     this.workers = new Registry(deps.catalog.workers);
     this.models = new Registry(deps.catalog.models);
@@ -70,6 +72,58 @@ export class AgentPlatform {
   private rememberTools(tools: ToolDefinition[]) {
     for (const tool of tools)
       if (tool.source) this.toolHistory.set(tool.id + '@' + tool.source.version, tool);
+  }
+  isMaintaining() {
+    return this.maintenance;
+  }
+  async withMaintenance<T>(action: () => Promise<T>): Promise<T> {
+    if (this.stopped || this.maintenance || this.active || this.dispatching || this.inputOperations)
+      throw new PlatformError(
+        'RESET_BUSY',
+        '有任务或上传正在处理，请结束后再执行数据恢复或重置',
+        409,
+      );
+    this.maintenance = true;
+    let requiresRecovery = false;
+    try {
+      if (this.active || (await this.deps.store.resetStatistics()).pendingRuns)
+        throw new PlatformError(
+          'RESET_BUSY',
+          '有活动或排队任务，请结束后再执行数据恢复或重置',
+          409,
+        );
+      return await action();
+    } catch (error) {
+      requiresRecovery = error instanceof PlatformError && error.code === 'RESET_RECOVERY_REQUIRED';
+      throw error;
+    } finally {
+      if (!requiresRecovery) {
+        this.maintenance = false;
+        this.wake();
+      }
+    }
+  }
+  prepareConfiguration(
+    catalog: Catalog,
+    skills: Array<{ skill: Skill; workerIds: string[] }>,
+    mcp: Array<{ serverId: string; workerIds: string[]; tools: ToolDefinition[] }>,
+  ) {
+    const candidate = new AgentPlatform({
+      ...this.deps,
+      catalog,
+      tools: this.deps.tools.filter((tool) => !tool.source),
+    });
+    candidate.applySkills(skills);
+    candidate.applyMcp(mcp);
+    return () => {
+      this.workers = candidate.workers;
+      this.models = candidate.models;
+      this.skills = candidate.skills;
+      this.policies = candidate.policies;
+      this.tools = candidate.tools;
+      this.toolHistory = candidate.toolHistory;
+      this.deps.catalog = candidate.deps.catalog;
+    };
   }
   validateSkills(
     entries: Array<{ skill: Skill; workerIds: string[] }>,
@@ -229,7 +283,40 @@ export class AgentPlatform {
       };
     });
   }
+  async worker(id: string): Promise<WorkerDto> {
+    const current = this.listWorkers().find((worker) => worker.id === id);
+    if (current) return current;
+    const archived = await this.deps.store.archivedWorker(id);
+    if (!archived) throw new PlatformError('WORKER_NOT_FOUND', '数字人不存在', 404);
+    return {
+      ...archived,
+      status: 'disabled',
+      skills: [],
+      tools: [],
+      ready: false,
+      archived: true,
+      unavailableReason: '该数字人已删除，仅可查看历史会话。',
+    };
+  }
+  workerDeletionStats(id: string) {
+    return this.deps.store.workerDeletionStats(id);
+  }
+  removeWorker(id: string) {
+    const workers = this.workers.all().filter((worker) => worker.id !== id);
+    this.workers = new Registry(workers);
+    this.deps.catalog = { ...this.deps.catalog, workers };
+  }
   async upload(name: string, data: Uint8Array) {
+    if (this.maintenance)
+      throw new PlatformError('PLATFORM_MAINTENANCE', '正在恢复出厂设置，请稍后重试', 503);
+    this.inputOperations++;
+    try {
+      return await this.saveUpload(name, data);
+    } finally {
+      this.inputOperations--;
+    }
+  }
+  private async saveUpload(name: string, data: Uint8Array) {
     if (!/\.(md|txt)$/i.test(name))
       throw new PlatformError('UNSUPPORTED_FILE', '仅支持 Markdown 和纯文本文件');
     if (data.byteLength === 0 || data.byteLength > this.deps.limits.maxUploadBytes)
@@ -263,6 +350,16 @@ export class AgentPlatform {
     return { id: upload.id, name: upload.name, size: upload.size, createdAt: upload.createdAt };
   }
   async createTask(input: CreateTask, requestKey: string) {
+    if (this.maintenance)
+      throw new PlatformError('PLATFORM_MAINTENANCE', '正在恢复出厂设置，请稍后重试', 503);
+    this.inputOperations++;
+    try {
+      return await this.submitTask(input, requestKey);
+    } finally {
+      this.inputOperations--;
+    }
+  }
+  private async submitTask(input: CreateTask, requestKey: string) {
     input = createTaskSchema.parse(input);
     if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestKey))
       throw new PlatformError('INVALID_IDEMPOTENCY_KEY', '需要有效的 Idempotency-Key');
@@ -274,6 +371,8 @@ export class AgentPlatform {
         throw new PlatformError('IDEMPOTENCY_CONFLICT', '此提交标识已用于其他内容', 409);
       return previous;
     }
+    if (!this.workers.has(input.workerId) && (await this.deps.store.archivedWorker(input.workerId)))
+      throw new PlatformError('WORKER_DELETED', '数字人已删除，不能创建新任务', 409);
     const worker = this.workers.get(input.workerId);
     const model = this.models.get(this.deps.executionModelId ?? worker.modelId);
     if (worker.status !== 'active' || !model.enabled)
@@ -330,7 +429,7 @@ export class AgentPlatform {
     return this.run(id);
   }
   wake() {
-    if (this.stopped || this.dispatching) return;
+    if (this.stopped || this.maintenance || this.dispatching) return;
     this.dispatching = this.dispatch()
       .catch(() => this.deps.logger.error({ code: 'DISPATCH_FAILED' }, '运行派发失败'))
       .finally(() => {
@@ -338,7 +437,7 @@ export class AgentPlatform {
       });
   }
   private async dispatch() {
-    while (!this.stopped) {
+    while (!this.stopped && !this.maintenance) {
       const run = await this.deps.store.claimNext();
       if (!run) return;
       const task = await this.task(run.taskId);

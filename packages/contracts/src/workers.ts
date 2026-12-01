@@ -11,6 +11,7 @@ export const workerDtoSchema = z.object({
   mode: z.enum(['live', 'demo']),
   ready: z.boolean(),
   unavailableReason: z.string().nullable(),
+  archived: z.boolean().optional(),
 });
 export type WorkerDto = z.infer<typeof workerDtoSchema>;
 

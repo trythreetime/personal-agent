@@ -4,7 +4,7 @@
 
 架构与目录职责见 [第一版架构基线](docs/architecture-v1.md)。该文档定义实现范围、模块依赖、执行流程、数据归属、接口协议和验收条件。
 
-已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。网页支持新增、编辑和启停数字人，配置职责、已有模型及技能/MCP 绑定；模型与权限策略仍通过服务端配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增与编辑及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。真实模型优先使用 DeepSeek / OpenAI 兼容 Chat Completions，另保留 OpenAI Responses 适配。
+已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。网页支持新增、编辑、启停和删除数字人，配置职责、已有模型及技能/MCP 绑定；模型与权限策略仍通过服务端配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增、编辑、删除及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。真实模型优先使用 DeepSeek / OpenAI 兼容 Chat Completions，另保留 OpenAI Responses 适配。
 
 数字人、MCP 和 Skill 三个目录页统一使用 `apps/web/src/ui/DirectoryPage.vue` 的页头、摘要、搜索/刷新工具栏和底部说明，卡片共用 `DirectoryCard.vue` 的布局与网格样式。默认卡片，可通过共用 `ViewModeSwitch.vue` 切换表格；每页分别记住浏览器中的展示偏好，筛选和业务操作沿用同一数据，MCP 与技能的两种视图复用各自操作组件。浏览器存储不可用时仍可正常切换。
 
@@ -48,7 +48,7 @@ pnpm test:e2e
 
 测试覆盖真实 SDK 对本地兼容接口的多轮历史、多步工具调用、用量与轮次限制，以及会话归属、任务幂等、工具权限、取消、超时、重启恢复、SSE 补读和旧数据库迁移。供应商未返回用量时保存 null，不用零值代替未知值。真实供应商验收与演示测试分别记录。
 
-当前通过类型检查、生产构建、109 项集成测试和 16 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 、[目录视图验收记录](docs/ui-verification.md) 与 [数字人管理验收记录](docs/worker-verification.md)及[配置数据库迁移验收](docs/configuration-database-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
+当前通过类型检查、生产构建、154 项集成测试和 25 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 、[目录视图验收记录](docs/ui-verification.md) 与 [数字人管理验收记录](docs/worker-verification.md)、[配置数据库迁移验收](docs/configuration-database-verification.md)与[恢复出厂设置验收](docs/factory-reset.md)、[单项删除验收](docs/deletion-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
 
 网页验收会构建并启动独立的本机 3101 端口服务，数据保存在 `data/e2e`，结束后自动关闭；不复用日常开发服务。Markdown 结果只允许文本排版标签，不自动加载远程图片或执行脚本。
 
@@ -79,7 +79,9 @@ pnpm test:e2e
 
 ## 自定义能力
 
-在数字人页点击“新增数字人”，或通过卡片/表格的编辑入口配置名称、岗位、用途、职责指令、已有模型与工具权限策略，以及技能和 MCP 绑定。ID 创建后不变；停用保留历史，保存后新任务使用新配置。MCP 绑定沿用服务级工具白名单，技能绑定仍校验所需读取权限。身份、技能、MCP 和绑定统一保存在数据目录的 platform.sqlite，使用事务提交；首次升级优先导入 management-settings.json，再兼容旧 skill-settings.json / mcp-settings.json，保留原文件。数据库初始化后不再读取 JSON。详见 [配置数据库与迁移](docs/configuration-storage.md)。
+打开“系统设置”可选择“备份后重置”或“直接重置（不备份）”：恢复服务启动时加载的内置数字人、技能、MCP 及绑定，清空会话、任务、消息、执行记录、上传和任务工作目录，移除网页保存的 MCP 凭证。页面展示当前范围并要求输入“恢复出厂设置”；有活动/排队任务或上传时拒绝执行，范围变化需重新确认。备份后重置会先生成数据库备份并归档原文件；直接重置不生成本次备份，完成后清除旧文件，已有备份仍保留。两种模式都保留 .env 与仓库预设。系统设置下方可选择完整备份恢复，确认前展示替换范围，恢复前自动备份当前状态；恢复后立即可查看历史并继续对话，原备份保留。操作与验证见 [恢复出厂设置](docs/factory-reset.md) 和 [从备份恢复](docs/backup-restore.md)。
+
+在数字人页点击“新增数字人”，或通过卡片/表格的编辑入口配置名称、岗位、用途、职责指令、已有模型与工具权限策略，以及技能和 MCP 绑定。ID 创建后不变；停用保留历史，保存后新任务使用新配置。数字人和技能的卡片、表格均支持删除，确认前展示绑定与历史影响；删除会解除绑定并保留已提交任务快照。删除数字人后，会话、任务和上传文件仍保留，可从执行记录打开只读历史；活动及排队任务继续执行。删除使用逻辑标记并保留 ID，重启不会恢复，不能以同一 ID 新建；全部恢复出厂设置可以在清空历史后恢复内置配置。MCP 绑定沿用服务级工具白名单，技能绑定仍校验所需读取权限。身份、技能、MCP 和绑定统一保存在数据目录的 platform.sqlite，使用事务提交；首次升级优先导入 management-settings.json，再兼容旧 skill-settings.json / mcp-settings.json，保留原文件。数据库初始化后不再读取 JSON。详见 [配置数据库与迁移](docs/configuration-storage.md)。
 
 打开“Skill 管理”可查看技能正文、引用资源、版本与绑定，新增或编辑 SKILL.md 和文本资源。保存后新任务立即使用新版本，活动及排队任务保留提交时快照；解绑不改写旧任务。资源仅支持 references/assets 下的受限文本相对路径，技能不会自动获得工具权限。resources/skills 只在首次启动时导入，后续以 platform.sqlite 中的技能与引用资源表为准，不会覆盖仓库文件。详细限制见 [扩展说明](docs/extensions.md)。
 

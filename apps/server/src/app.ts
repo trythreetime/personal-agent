@@ -17,6 +17,10 @@ import {
   skillWriteSchema,
   workerWriteSchema,
   workerIdSchema,
+  factoryResetSchema,
+  deleteRequestSchema,
+  backupIdSchema,
+  backupRestoreSchema,
 } from '@digital-worker/contracts';
 import { bootstrap, type BootstrapOptions } from './bootstrap/index.js';
 import { streamEvents } from './http/sse/index.js';
@@ -95,9 +99,31 @@ export async function createApp(options: BootstrapOptions) {
     reply.code(status).send({ code, message, requestId: request.id });
   });
   app.get('/api/skills', async () => services.skills.list());
+  app.get('/api/system/reset-preview', async () => services.factoryReset.preview());
+  app.get('/api/system/backups', async () => ({ items: await services.backupRestore.list() }));
+  app.get('/api/system/backups/:id/preview', async (request) =>
+    services.backupRestore.preview(z.object({ id: backupIdSchema }).parse(request.params).id),
+  );
+  app.post('/api/system/restore-backup', async (request) => {
+    const result = await services.backupRestore.execute(backupRestoreSchema.parse(request.body));
+    for (const close of connections) close();
+    return result;
+  });
+  app.post('/api/system/factory-reset', async (request) => {
+    const result = await services.factoryReset.execute(factoryResetSchema.parse(request.body));
+    for (const close of connections) close();
+    return result;
+  });
   app.get('/api/skills/:id', async (request) => {
     const { id } = z.object({ id: skillIdSchema }).parse(request.params);
     return services.skills.detail(id);
+  });
+  app.get('/api/skills/:id/deletion', async (request) =>
+    services.skills.deletionPreview(z.object({ id: skillIdSchema }).parse(request.params).id),
+  );
+  app.delete('/api/skills/:id', async (request) => {
+    const { id } = z.object({ id: skillIdSchema }).parse(request.params);
+    return services.skills.remove(id, deleteRequestSchema.parse(request.body).expectedRevision);
   });
   app.post('/api/skills', { bodyLimit: 50_331_648 }, async (request, reply) => {
     const result = await services.skills.save(skillWriteSchema.parse(request.body));
@@ -139,6 +165,13 @@ export async function createApp(options: BootstrapOptions) {
     const { id } = z.object({ id: workerIdSchema }).parse(request.params);
     return services.workers.detail(id);
   });
+  app.get('/api/workers/:id/deletion', async (request) =>
+    services.workers.deletionPreview(z.object({ id: workerIdSchema }).parse(request.params).id),
+  );
+  app.delete('/api/workers/:id', async (request) => {
+    const { id } = z.object({ id: workerIdSchema }).parse(request.params);
+    return services.workers.remove(id, deleteRequestSchema.parse(request.body).expectedRevision);
+  });
   app.post('/api/workers', async (request, reply) =>
     reply.code(201).send(await services.workers.save(workerWriteSchema.parse(request.body))),
   );
@@ -147,10 +180,7 @@ export async function createApp(options: BootstrapOptions) {
     return services.workers.save(workerWriteSchema.parse(request.body), id);
   });
   app.get('/api/workers/:id', async (request) => {
-    const { id } = z.object({ id: z.string() }).parse(request.params);
-    const worker = platform.listWorkers().find((w) => w.id === id);
-    if (!worker) throw new PlatformError('NOT_FOUND', '数字人不存在', 404);
-    return worker;
+    return platform.worker(z.object({ id: workerIdSchema }).parse(request.params).id);
   });
   app.post('/api/uploads', async (request, reply) => {
     const file = await request.file();
@@ -232,6 +262,8 @@ export async function createApp(options: BootstrapOptions) {
     );
   }
   app.addHook('preClose', async () => {
+    await services.factoryReset.close();
+    await services.backupRestore.close();
     await services.workers.close();
     await services.skills.close();
     for (const close of connections) close();

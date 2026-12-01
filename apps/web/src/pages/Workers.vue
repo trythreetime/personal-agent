@@ -2,13 +2,20 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Badge, Button, Empty, Spin, Space, Table, Tag } from 'ant-design-vue';
-import { EditOutlined, PlusOutlined } from '@ant-design/icons-vue';
-import type { TaskDto, WorkerDto, WorkerListDto } from '@digital-worker/contracts';
+import { PlusOutlined } from '@ant-design/icons-vue';
+import type {
+  TaskDto,
+  WorkerDto,
+  WorkerListDto,
+  WorkerDeletionPreview,
+} from '@digital-worker/contracts';
 import { api, describeError } from '../lib/api';
 import WorkerDialog from '../features/workers/WorkerDialog.vue';
 import WorkerEditor from '../features/workers/WorkerEditor.vue';
 import DirectoryPage from '../ui/DirectoryPage.vue';
 import DirectoryCard from '../ui/DirectoryCard.vue';
+import DeletionDialog from '../ui/DeletionDialog.vue';
+import WorkerActions from '../features/workers/WorkerActions.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -19,13 +26,19 @@ const error = ref('');
 const viewMode = ref<'cards' | 'table'>('cards');
 const editorOpen = ref(false);
 const editingId = ref<string>();
+const deletion = ref<WorkerDeletionPreview | null>(null);
+const deleting = ref(false),
+  previewing = ref(false),
+  deletionError = ref('');
+const historicalWorker = ref<WorkerDto | null>(null);
+let selectionRequest = 0;
 const columns = [
   { title: '数字人 / 岗位', key: 'identity', width: 210 },
   { title: '说明', dataIndex: 'description', key: 'description' },
   { title: '技能', key: 'skills', width: 200 },
   { title: '模型', key: 'model', width: 130 },
   { title: '状态', key: 'status', width: 100 },
-  { title: '操作', key: 'actions', width: 170 },
+  { title: '操作', key: 'actions', width: 210 },
 ];
 const filtered = computed(() =>
   workers.value.filter((worker) =>
@@ -34,7 +47,11 @@ const filtered = computed(() =>
       .includes(search.value.trim().toLowerCase()),
   ),
 );
-const selected = computed(() => workers.value.find((worker) => worker.id === route.query.worker));
+const selected = computed(
+  () =>
+    workers.value.find((worker) => worker.id === route.query.worker) ??
+    (historicalWorker.value?.id === route.query.worker ? historicalWorker.value : undefined),
+);
 const sessionId = computed(() =>
   typeof route.query.session === 'string' ? route.query.session : undefined,
 );
@@ -43,10 +60,62 @@ async function loadWorkers() {
   error.value = '';
   try {
     workers.value = (await api<{ items: WorkerDto[] }>('/workers')).items;
+    await loadHistoricalWorker();
   } catch (e) {
     error.value = describeError(e);
   } finally {
     loading.value = false;
+  }
+}
+async function loadHistoricalWorker() {
+  const request = ++selectionRequest;
+  const id = route.query.worker;
+  historicalWorker.value = null;
+  if (typeof id !== 'string' || workers.value.some((worker) => worker.id === id)) return;
+  try {
+    const worker = await api<WorkerDto>('/workers/' + encodeURIComponent(id));
+    if (request === selectionRequest && route.query.worker === id) historicalWorker.value = worker;
+  } catch (e) {
+    if (request === selectionRequest) error.value = describeError(e);
+  }
+}
+watch(
+  () => route.query.worker,
+  () => {
+    void loadHistoricalWorker();
+  },
+);
+async function previewDeletion(id: string) {
+  previewing.value = true;
+  deletionError.value = '';
+  try {
+    deletion.value = await api<WorkerDeletionPreview>(
+      '/workers/' + encodeURIComponent(id) + '/deletion',
+    );
+  } catch (e) {
+    if (deletion.value) deletionError.value = describeError(e);
+    else error.value = describeError(e);
+  } finally {
+    previewing.value = false;
+  }
+}
+async function removeWorker() {
+  if (!deletion.value || deleting.value) return;
+  deleting.value = true;
+  deletionError.value = '';
+  try {
+    const result = await api<WorkerListDto>('/workers/' + encodeURIComponent(deletion.value.id), {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: deletion.value.revision }),
+    });
+    workers.value = result.items;
+    deletion.value = null;
+    await loadHistoricalWorker();
+  } catch (e) {
+    deletionError.value = describeError(e);
+  } finally {
+    deleting.value = false;
   }
 }
 async function legacyTask(id: string) {
@@ -155,22 +224,15 @@ function saved(result: WorkerListDto) {
           ></template
         >
         <template #actions
-          ><div class="collection-card-actions" @click.stop @keydown.stop>
-            <Button
-              type="link"
-              size="small"
-              class="collection-card-primary"
-              :aria-label="'打开' + worker.name + '的会话'"
-              @click="open(worker)"
-              >进入会话</Button
-            ><Button
-              type="text"
-              size="small"
-              :aria-label="'编辑数字人 ' + worker.name"
-              title="编辑"
-              @click="edit(worker)"
-              ><template #icon><EditOutlined aria-hidden="true" /></template
-            ></Button></div
+          ><div @click.stop @keydown.stop>
+            <WorkerActions
+              card
+              :name="worker.name"
+              :disabled="deleting || previewing"
+              @open="open(worker)"
+              @edit="edit(worker)"
+              @remove="previewDeletion(worker.id)"
+            /></div
         ></template>
       </DirectoryCard>
     </div>
@@ -204,26 +266,41 @@ function saved(result: WorkerListDto) {
             :text="record.status === 'disabled' ? '已停用' : record.ready ? '可用' : '待配置'"
         /></template>
         <template v-else-if="column.key === 'actions'"
-          ><Space :size="0"
-            ><Button
-              type="link"
-              size="small"
-              :aria-label="'打开' + record.name + '的会话'"
-              @click="open(record as WorkerDto)"
-              >进入会话</Button
-            ><Button
-              type="link"
-              size="small"
-              :aria-label="'编辑数字人 ' + record.name"
-              @click="edit(record as WorkerDto)"
-              >编辑</Button
-            ></Space
-          ></template
-        >
+          ><WorkerActions
+            :name="record.name"
+            :disabled="deleting || previewing"
+            @open="open(record as WorkerDto)"
+            @edit="edit(record as WorkerDto)"
+            @remove="previewDeletion(record.id)"
+        /></template>
       </template>
     </Table>
     <template #note>每位数字人拥有独立的会话，历史消息会自动保存。</template>
   </DirectoryPage>
+  <DeletionDialog
+    v-if="deletion"
+    :open="true"
+    title="删除数字人"
+    :name="deletion.name"
+    :identifier="deletion.id"
+    :loading="deleting || previewing"
+    :error="deletionError"
+    @confirm="removeWorker"
+    @cancel="deletion = null"
+    @refresh="previewDeletion(deletion.id)"
+  >
+    <p>
+      将从目录移除这位数字人，解除 {{ deletion.skillBindings }} 项技能与
+      {{ deletion.mcpBindings }} 个 MCP 绑定。
+    </p>
+    <p>
+      保留 {{ deletion.sessions }} 个会话、{{ deletion.tasks }}
+      个任务及其文件，可从执行记录进入历史会话。删除后无法发送新消息，ID 将保留。
+    </p>
+    <p v-if="deletion.pendingTasks">
+      已提交的 {{ deletion.pendingTasks }} 个任务继续使用原配置执行。
+    </p>
+  </DeletionDialog>
   <WorkerEditor
     v-if="editorOpen"
     :worker-id="editingId"

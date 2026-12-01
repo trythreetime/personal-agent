@@ -15,7 +15,13 @@ import {
   BreadcrumbItem,
   Tag,
 } from 'ant-design-vue';
-import { TeamOutlined, HistoryOutlined, ApiOutlined, BookOutlined } from '@ant-design/icons-vue';
+import {
+  TeamOutlined,
+  HistoryOutlined,
+  ApiOutlined,
+  BookOutlined,
+  SettingOutlined,
+} from '@ant-design/icons-vue';
 import { api } from './lib/api';
 import { uiLocale, uiTheme } from './ui/theme';
 
@@ -30,14 +36,20 @@ const currentSection = computed(() =>
       ? 'mcp'
       : route.path === '/skills'
         ? 'skills'
-        : 'workers',
+        : route.path === '/settings'
+          ? 'settings'
+          : 'workers',
 );
 const selectedKeys = computed(() => [currentSection.value]);
 const sectionTitle = computed(
   () =>
-    ({ workers: '数字人', history: '执行记录', mcp: 'MCP 管理', skills: 'Skill 管理' })[
-      currentSection.value
-    ],
+    ({
+      workers: '数字人',
+      history: '执行记录',
+      mcp: 'MCP 管理',
+      skills: 'Skill 管理',
+      settings: '系统设置',
+    })[currentSection.value],
 );
 onMounted(async () => {
   try {
@@ -83,6 +95,10 @@ onMounted(async () => {
               ><template #icon><BookOutlined aria-hidden="true" /></template
               ><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem
             >
+            <MenuItem key="settings"
+              ><template #icon><SettingOutlined aria-hidden="true" /></template
+              ><RouterLink to="/settings">系统设置</RouterLink></MenuItem
+            >
           </Menu>
         </nav>
         <div v-if="!collapsed" class="sidebar-bottom">
@@ -108,6 +124,7 @@ onMounted(async () => {
               <MenuItem key="history"><RouterLink to="/history">执行记录</RouterLink></MenuItem>
               <MenuItem key="mcp"><RouterLink to="/mcp">MCP 管理</RouterLink></MenuItem>
               <MenuItem key="skills"><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem>
+              <MenuItem key="settings"><RouterLink to="/settings">设置</RouterLink></MenuItem>
             </Menu>
           </nav>
           <Tag class="local-badge">LOCAL</Tag>

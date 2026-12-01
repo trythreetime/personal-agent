@@ -394,6 +394,7 @@ test('新数字人的技能绑定不能扩大策略权限，失败前不持久�
   let persisted = false;
   const settings = new ManagementSettings(
     {
+      isIdRetired: async () => false,
       save: async () => {
         persisted = true;
       },

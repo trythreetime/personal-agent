@@ -7,6 +7,11 @@ import type {
   Usage,
   SessionDto,
   SkillSource,
+  ResetStatistics,
+  FactoryResetMode,
+  BackupSummary,
+  BackupRestoreRequest,
+  WorkerDto,
 } from '@digital-worker/contracts';
 import type {
   Catalog,
@@ -29,6 +34,7 @@ export interface SkillSettingsState {
   entries: ManagedSkillEntry[];
 }
 export interface SkillSettingsStore {
+  isRetired(id: string): Promise<boolean>;
   load(): Promise<SkillSettingsState | null>;
   save(state: SkillSettingsState): Promise<void>;
 }
@@ -42,7 +48,40 @@ export interface ManagementState {
   mcp: McpSettingsState;
 }
 export interface ManagementStateStore {
-  save(state: ManagementState, expected?: ConfigurationRevisions): Promise<void>;
+  isIdRetired(kind: 'worker' | 'skill', id: string): Promise<boolean>;
+  save(
+    state: ManagementState,
+    expected?: ConfigurationRevisions,
+    options?: {
+      factoryResetId: string;
+      expectedStatistics: Pick<ResetStatistics, 'sessions' | 'tasks' | 'uploads'>;
+    },
+  ): Promise<void>;
+}
+export interface PreparedResetBackup {
+  id: string;
+  rollback(): Promise<void>;
+  complete(): Promise<void>;
+}
+export interface FactoryResetBackup {
+  prepare(mode?: FactoryResetMode): Promise<PreparedResetBackup>;
+}
+export interface RestorableBackup {
+  summary: BackupSummary;
+  version: string;
+  wasCommitted(operationId: string): boolean;
+  state: ManagementState;
+  install(operationId: string): Promise<void>;
+  commit(
+    state: ManagementState,
+    expected: Pick<BackupRestoreRequest, 'expectedRevisions' | 'expectedStatistics'>,
+    operationId: string,
+  ): Promise<void>;
+  close(): Promise<void>;
+}
+export interface BackupRecoveryStore {
+  list(): Promise<BackupSummary[]>;
+  open(id: string): Promise<RestorableBackup>;
 }
 export interface ConfigurationRevisions {
   workers: number;
@@ -84,6 +123,13 @@ export interface McpConnector {
 }
 
 export interface PlatformStore {
+  archivedWorker(
+    id: string,
+  ): Promise<Pick<WorkerDto, 'id' | 'name' | 'role' | 'description' | 'modelName' | 'mode'> | null>;
+  workerDeletionStats(
+    id: string,
+  ): Promise<{ sessions: number; tasks: number; pendingTasks: number }>;
+  resetStatistics(): Promise<ResetStatistics>;
   importCatalog(catalog: Catalog): Promise<void>;
   saveUpload(record: UploadRecord): Promise<void>;
   getUpload(id: string): Promise<UploadRecord | null>;

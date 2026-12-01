@@ -11,6 +11,7 @@ import {
   type UploadRecord,
   type StoredRun,
   type TaskRecord,
+  type ManagementState,
 } from '@digital-worker/core';
 import {
   isTerminal,
@@ -19,9 +20,31 @@ import {
   type RunStatus,
   type Usage,
   type SessionDto,
+  type BackupRestoreRequest,
 } from '@digital-worker/contracts';
 import * as s from './schema/index.js';
 import { SqliteManagementSettingsStore } from './management-settings.js';
+
+const restoreTables = [
+  'model_configs',
+  'permission_policies',
+  'digital_workers',
+  'skill_catalog',
+  'skill_resources',
+  'worker_skills',
+  'mcp_servers',
+  'mcp_allowed_tools',
+  'worker_mcp_servers',
+  'mcp_credentials',
+  'configuration_state',
+  'sessions',
+  'uploads',
+  'tasks',
+  'agent_runs',
+  'messages',
+  'run_events',
+  'tool_calls',
+] as const;
 
 export class SqlitePlatformStore implements PlatformStore {
   private client;
@@ -74,6 +97,216 @@ export class SqlitePlatformStore implements PlatformStore {
   }
   managementSettings(catalog: Pick<Catalog, 'models' | 'policies'>) {
     return new SqliteManagementSettingsStore(this.client, catalog);
+  }
+  inspectBackup() {
+    const entries = this.client
+      .prepare("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ type: string; name: string }>;
+    const tables = new Set<string>([...restoreTables, '_migrations']);
+    if (
+      entries.filter((entry) => entry.type === 'table').length !== tables.size ||
+      entries.some(
+        (entry) => entry.type !== 'index' && (entry.type !== 'table' || !tables.has(entry.name)),
+      ) ||
+      JSON.stringify(this.client.pragma('quick_check')) !==
+        JSON.stringify([{ quick_check: 'ok' }]) ||
+      (this.client.pragma('foreign_key_check') as unknown[]).length
+    )
+      throw new Error('Unsupported or damaged backup database');
+    const migrations = this.client
+      .prepare('SELECT id FROM _migrations ORDER BY id')
+      .all() as Array<{ id: string }>;
+    const expected = readdirSync(new URL('../../migrations/', import.meta.url))
+      .filter((name) => /^\d{4}_.+\.sql$/.test(name))
+      .map((name) => name.slice(0, 4))
+      .sort();
+    if (JSON.stringify(migrations.map((row) => row.id)) !== JSON.stringify(expected))
+      throw new Error('Unsupported migration version');
+    for (const [table, columns] of [
+      ['agent_runs', ['snapshot', 'usage', 'error']],
+      ['run_events', ['data']],
+      ['digital_workers', ['data']],
+      ['model_configs', ['data']],
+      ['permission_policies', ['data']],
+    ] as const)
+      for (const row of this.client
+        .prepare(`SELECT ${columns.join(',')} FROM ${table}`)
+        .all() as Record<string, unknown>[])
+        for (const column of columns) if (row[column] !== null) JSON.parse(String(row[column]));
+    return this.client.prepare('SELECT storageKey,hash,size FROM uploads').all() as Array<{
+      storageKey: string;
+      hash: string;
+      size: number;
+    }>;
+  }
+  async restoreBackup(
+    path: string,
+    next: ManagementState,
+    expected: Pick<BackupRestoreRequest, 'expectedRevisions' | 'expectedStatistics'>,
+    operationId: string,
+    catalog: Pick<Catalog, 'models' | 'policies'>,
+  ) {
+    this.client.prepare('ATTACH DATABASE ? AS restore_source').run(path);
+    try {
+      this.client
+        .transaction(() => {
+          const marker = this.client
+            .prepare(
+              'SELECT workersRevision,skillsRevision,mcpRevision FROM configuration_state WHERE id=1',
+            )
+            .get() as Record<string, number>;
+          for (const [key, value] of Object.entries(expected.expectedRevisions))
+            if (marker[key + 'Revision'] !== value)
+              throw new PlatformError(
+                'RESTORE_REVISION_CONFLICT',
+                '配置已变化，请重新预览恢复范围',
+                409,
+              );
+          for (const [table, value] of Object.entries(expected.expectedStatistics))
+            if (
+              (
+                this.client.prepare(`SELECT count(*) AS count FROM ${table}`).get() as {
+                  count: number;
+                }
+              ).count !== value
+            )
+              throw new PlatformError(
+                'RESTORE_PREVIEW_CHANGED',
+                '数据数量已变化，请重新预览恢复范围',
+                409,
+              );
+          if (
+            this.client
+              .prepare("SELECT id FROM agent_runs WHERE status IN ('running','queued') LIMIT 1")
+              .get()
+          )
+            throw new PlatformError('RESET_BUSY', '有活动或排队任务，暂时无法恢复备份', 409);
+          const sourceMigrations = this.client
+            .prepare('SELECT * FROM restore_source._migrations ORDER BY id')
+            .all();
+          if (
+            JSON.stringify(sourceMigrations) !==
+            JSON.stringify(this.client.prepare('SELECT * FROM _migrations ORDER BY id').all())
+          )
+            throw new Error('Backup migration mismatch');
+          this.client.pragma('defer_foreign_keys = ON');
+          for (const table of [...restoreTables].reverse())
+            this.client.prepare(`DELETE FROM ${table}`).run();
+          for (const table of restoreTables) {
+            const columns = (
+              this.client.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+            )
+              .map((column) => '"' + column.name + '"')
+              .join(',');
+            this.client
+              .prepare(
+                `INSERT INTO ${table} (${columns}) SELECT ${columns} FROM restore_source.${table} ORDER BY rowid`,
+              )
+              .run();
+          }
+          this.client
+            .prepare(
+              'UPDATE configuration_state SET workersRevision=?,skillsRevision=?,mcpRevision=?,lastResetId=? WHERE id=1',
+            )
+            .run(next.workers.revision, next.skills.revision, next.mcp.revision, operationId);
+          this.client
+            .prepare('UPDATE mcp_servers SET configurationRevision=?')
+            .run(next.mcp.revision);
+          for (const [table, values] of [
+            ['model_configs', catalog.models],
+            ['permission_policies', catalog.policies],
+          ] as const)
+            for (const entry of values)
+              this.client
+                .prepare(
+                  `INSERT INTO ${table}(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+                )
+                .run(entry.id, JSON.stringify(entry));
+          if ((this.client.pragma('foreign_key_check') as unknown[]).length)
+            throw new Error('Restored foreign keys invalid');
+        })
+        .immediate();
+    } catch (error) {
+      if (error instanceof PlatformError) throw error;
+      throw new PlatformError('BACKUP_RESTORE_FAILED', '备份数据库恢复失败，当前数据库未变更', 500);
+    } finally {
+      this.client.exec('DETACH DATABASE restore_source');
+    }
+  }
+  async resetStatistics() {
+    const count = (table: string) =>
+      (this.client.prepare(`SELECT count(*) AS count FROM ${table}`).get() as { count: number })
+        .count;
+    return {
+      sessions: count('sessions'),
+      tasks: count('tasks'),
+      uploads: count('uploads'),
+      pendingRuns: (
+        this.client
+          .prepare("SELECT count(*) AS count FROM agent_runs WHERE status IN ('running','queued')")
+          .get() as { count: number }
+      ).count,
+    };
+  }
+  async archivedWorker(id: string): ReturnType<PlatformStore['archivedWorker']> {
+    const row = this.client
+      .prepare(
+        'SELECT * FROM digital_workers WHERE id=? AND (deletedAt IS NOT NULL OR (managed=0 AND EXISTS(SELECT 1 FROM sessions WHERE sessions.workerId=digital_workers.id)))',
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const legacy = JSON.parse(String(row.data)) as Record<string, unknown>;
+    const field = (key: string) =>
+      typeof row[key] === 'string'
+        ? String(row[key])
+        : typeof legacy[key] === 'string'
+          ? String(legacy[key])
+          : '';
+    const modelRow = this.client
+      .prepare('SELECT data FROM model_configs WHERE id=?')
+      .get(field('modelId')) as { data: string } | undefined;
+    const model = modelRow ? (JSON.parse(modelRow.data) as Record<string, unknown>) : {};
+    return {
+      id,
+      name: field('name') || id,
+      role: field('role'),
+      description: field('description'),
+      modelName: typeof model.name === 'string' ? model.name : field('modelId'),
+      mode: model.provider === 'demo' ? 'demo' : 'live',
+    };
+  }
+  async workerDeletionStats(id: string) {
+    const sessions = (
+      this.client.prepare('SELECT count(*) AS count FROM sessions WHERE workerId=?').get(id) as {
+        count: number;
+      }
+    ).count;
+    const tasks = (
+      this.client.prepare('SELECT count(*) AS count FROM tasks WHERE workerId=?').get(id) as {
+        count: number;
+      }
+    ).count;
+    const pendingTasks = (
+      this.client
+        .prepare(
+          "SELECT count(*) AS count FROM agent_runs JOIN tasks ON tasks.id=agent_runs.taskId WHERE tasks.workerId=? AND agent_runs.status IN ('running','queued')",
+        )
+        .get(id) as { count: number }
+    ).count;
+    return { sessions, tasks, pendingTasks };
+  }
+  async backup(path: string) {
+    await this.client.backup(path);
+    chmodSync(path, 0o600);
+  }
+  lastResetId() {
+    return (
+      (
+        this.client.prepare('SELECT lastResetId FROM configuration_state WHERE id=1').get() as
+          | { lastResetId: string | null }
+          | undefined
+      )?.lastResetId ?? null
+    );
   }
   async importCatalog(c: Catalog) {
     this.db.transaction((tx) => {
@@ -148,6 +381,12 @@ export class SqlitePlatformStore implements PlatformStore {
           throw new PlatformError('IDEMPOTENCY_CONFLICT', '提交标识已用于其他内容', 409);
         return this.task(previous.id)!;
       }
+      if (
+        this.client
+          .prepare('SELECT id FROM digital_workers WHERE id=? AND deletedAt IS NOT NULL')
+          .get(args.input.workerId)
+      )
+        throw new PlatformError('WORKER_DELETED', '数字人已删除，不能创建新任务', 409);
       if (args.input.sessionId) {
         const session = tx.select().from(s.sessions).where(eq(s.sessions.id, args.sessionId)).get();
         if (!session) throw new PlatformError('NOT_FOUND', '会话不存在', 404);

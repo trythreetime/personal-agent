@@ -5,4 +5,6 @@ export * from './application/tools/invoker.js';
 export * from './application/mcp/management.js';
 export * from './application/skills/management.js';
 export * from './application/settings.js';
+export * from './application/system/factory-reset.js';
+export * from './application/system/backup-restore.js';
 export * from './application/workers/management.js';

@@ -71,13 +71,20 @@ export class McpManagement {
       })),
     };
   }
-  private validateWorkers(entry: ManagedMcpEntry) {
-    const ids = new Set(this.platform.listWorkers().map((worker) => worker.id));
+  private validateWorkers(
+    entry: ManagedMcpEntry,
+    workerIds = this.platform.listWorkers().map((worker) => worker.id),
+  ) {
+    const ids = new Set(workerIds);
     if (entry.workerIds.some((id) => !ids.has(id)))
       throw new PlatformError('MCP_WORKER_NOT_FOUND', '绑定的数字人不存在');
   }
-  private async prepare(entry: ManagedMcpEntry, secrets: Record<string, string>) {
-    this.validateWorkers(entry);
+  private async prepare(
+    entry: ManagedMcpEntry,
+    secrets: Record<string, string>,
+    workerIds?: string[],
+  ) {
+    this.validateWorkers(entry, workerIds);
     if (!entry.config.allowedTools.length)
       throw new PlatformError('MCP_TOOLS_REQUIRED', '启用服务前请至少选择一个只读工具');
     const bundle = await this.connector.prepare(entry.config, secrets);
@@ -107,6 +114,48 @@ export class McpManagement {
   applyState(state: McpSettingsState) {
     this.state = state;
     this.apply();
+  }
+  async prepareReplacement(state: McpSettingsState, workerIds: string[]) {
+    const current = new Map<string, McpToolBundle>();
+    try {
+      for (const entry of state.entries) {
+        this.validateWorkers(entry, workerIds);
+        if (entry.config.enabled)
+          current.set(entry.config.id, await this.prepare(entry, state.secrets, workerIds));
+      }
+    } catch (error) {
+      await Promise.allSettled([...current.values()].map((bundle) => bundle.close()));
+      throw error;
+    }
+    const previous = [...this.bundles];
+    return {
+      entries: state.entries.flatMap((entry) => {
+        const bundle = current.get(entry.config.id);
+        return bundle
+          ? [{ serverId: entry.config.id, workerIds: entry.workerIds, tools: bundle.tools }]
+          : [];
+      }),
+      publish: () => {
+        this.state = state;
+        this.current = current;
+        this.bundles = new Set(current.values());
+        this.statuses = new Map(
+          state.entries.map((entry) => [
+            entry.config.id,
+            {
+              state: entry.config.enabled ? ('ready' as const) : ('disabled' as const),
+              error: null,
+            },
+          ]),
+        );
+      },
+      discard: async () => {
+        await Promise.allSettled([...current.values()].map((bundle) => bundle.close()));
+      },
+      closePrevious: async () => {
+        await Promise.allSettled(previous.map((bundle) => bundle.close()));
+      },
+    };
   }
   private draft(input: McpProbe) {
     const entry: ManagedMcpEntry = {

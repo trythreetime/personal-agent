@@ -367,6 +367,7 @@ test('技能绑定不能自动授予数字人缺少的工具或资源权限', as
   let persisted = false;
   const management = new SkillManagement(
     {
+      isRetired: async () => false,
       load: async () => null,
       save: async () => {
         persisted = true;

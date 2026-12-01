@@ -10,3 +10,5 @@ export * from './config/skills.js';
 export * from './config/skill-settings.js';
 export * from './config/management-settings.js';
 export * from './database/management-settings.js';
+export * from './files/factory-reset.js';
+export * from './files/backup-recovery.js';
