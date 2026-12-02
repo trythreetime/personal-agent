@@ -21,6 +21,13 @@ import {
   deleteRequestSchema,
   backupIdSchema,
   backupRestoreSchema,
+  modelIdSchema,
+  modelWriteSchema,
+  modelProbeSchema,
+  modelDiscoverySchema,
+  modelProviderWriteSchema,
+  providerModelWriteSchema,
+  providerModelImportSchema,
 } from '@digital-worker/contracts';
 import { bootstrap, type BootstrapOptions } from './bootstrap/index.js';
 import { streamEvents } from './http/sse/index.js';
@@ -99,6 +106,75 @@ export async function createApp(options: BootstrapOptions) {
     reply.code(status).send({ code, message, requestId: request.id });
   });
   app.get('/api/skills', async () => services.skills.list());
+  app.get('/api/model-providers', async () => services.models.providers());
+  app.get('/api/model-providers/:id', async (request) =>
+    services.models.providerDetail(z.object({ id: modelIdSchema }).parse(request.params).id),
+  );
+  app.post('/api/model-providers/discover', async (request) =>
+    services.models.discover(modelDiscoverySchema.parse(request.body), true),
+  );
+  app.post('/api/model-providers', async (request, reply) =>
+    reply
+      .code(201)
+      .send(await services.models.saveProvider(modelProviderWriteSchema.parse(request.body))),
+  );
+  app.put('/api/model-providers/:id', async (request) =>
+    services.models.saveProvider(
+      modelProviderWriteSchema.parse(request.body),
+      z.object({ id: modelIdSchema }).parse(request.params).id,
+    ),
+  );
+  app.post('/api/model-providers/:id/models/import', async (request) =>
+    services.models.importProviderModels(
+      z.object({ id: modelIdSchema }).parse(request.params).id,
+      providerModelImportSchema.parse(request.body),
+    ),
+  );
+  app.post('/api/model-providers/:id/models', async (request, reply) =>
+    reply
+      .code(201)
+      .send(
+        await services.models.saveProviderModel(
+          z.object({ id: modelIdSchema }).parse(request.params).id,
+          providerModelWriteSchema.parse(request.body),
+        ),
+      ),
+  );
+  app.put('/api/model-providers/:id/models/:modelId', async (request) => {
+    const { id, modelId } = z
+      .object({ id: modelIdSchema, modelId: modelIdSchema })
+      .parse(request.params);
+    return services.models.saveProviderModel(
+      id,
+      providerModelWriteSchema.parse(request.body),
+      modelId,
+    );
+  });
+  app.post('/api/model-providers/:id/models/:modelId/probe', async (request) => {
+    const { id, modelId } = z
+      .object({ id: modelIdSchema, modelId: modelIdSchema })
+      .parse(request.params);
+    return services.models.probeProviderModel(id, modelId);
+  });
+  app.get('/api/models', async () => services.models.list());
+  app.get('/api/models/:id', async (request) =>
+    services.models.detail(z.object({ id: modelIdSchema }).parse(request.params).id),
+  );
+  app.post('/api/models/discover', async (request) =>
+    services.models.discover(modelDiscoverySchema.parse(request.body)),
+  );
+  app.post('/api/models/probe', async (request) =>
+    services.models.probe(modelProbeSchema.parse(request.body)),
+  );
+  app.post('/api/models', async (request, reply) =>
+    reply.code(201).send(await services.models.save(modelWriteSchema.parse(request.body))),
+  );
+  app.put('/api/models/:id', async (request) =>
+    services.models.save(
+      modelWriteSchema.parse(request.body),
+      z.object({ id: modelIdSchema }).parse(request.params).id,
+    ),
+  );
   app.get('/api/system/reset-preview', async () => services.factoryReset.preview());
   app.get('/api/system/backups', async () => ({ items: await services.backupRestore.list() }));
   app.get('/api/system/backups/:id/preview', async (request) =>
@@ -263,6 +339,7 @@ export async function createApp(options: BootstrapOptions) {
   }
   app.addHook('preClose', async () => {
     await services.factoryReset.close();
+    await services.models.close();
     await services.backupRestore.close();
     await services.workers.close();
     await services.skills.close();

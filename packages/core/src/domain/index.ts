@@ -35,6 +35,11 @@ export const policySchema = z.object({
 });
 export type Worker = z.infer<typeof workerConfigSchema>;
 export type ModelConfig = z.infer<typeof modelConfigSchema>;
+export function modelDisplayName(name: string, model?: string) {
+  if (!model || name === model || name.endsWith(' / ' + model)) return name;
+  return name ? name + ' / ' + model : model;
+}
+
 export type PermissionPolicy = z.infer<typeof policySchema>;
 export { mcpServerConfigSchema } from '@digital-worker/contracts';
 export type { McpServerConfig } from '@digital-worker/contracts';

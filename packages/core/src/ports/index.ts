@@ -1,3 +1,5 @@
+import type { ModelProviderConfig } from '../domain/model-providers.js';
+import type { ProviderModelConfig } from '@digital-worker/contracts';
 import type {
   CreateTask,
   EventInput,
@@ -25,6 +27,7 @@ import type {
   ConversationMessage,
   Skill,
   Worker,
+  ModelConfig,
 } from '../domain/index.js';
 export interface ManagedSkillEntry extends SkillSource {
   workerIds: string[];
@@ -192,6 +195,40 @@ export interface FileStore {
 export interface CredentialResolver {
   resolve(ref: string): string;
   available(ref: string): boolean;
+}
+export interface ModelSettingsState {
+  revision: number;
+  entries: ModelConfig[];
+  providers: ModelProviderConfig[];
+  providerModels: ProviderModelConfig[];
+  secrets: Record<
+    string,
+    { modelId: string; value: string } | { providerId: string; value: string }
+  >;
+}
+export interface ModelSettingsStore {
+  save(
+    state: ModelSettingsState,
+    expectedRevision: number,
+    expectedWorkerRevision: number,
+  ): Promise<void>;
+}
+export interface ModelCredentials extends CredentialResolver {
+  publish(secrets: ModelSettingsState['secrets']): void;
+}
+export interface ModelCatalogReader {
+  list(
+    connection: { baseURL: string; apiKeyRef: string },
+    draftKey: string | undefined,
+    signal: AbortSignal,
+  ): Promise<import('@digital-worker/contracts').ModelDiscoveryResult>;
+}
+export interface ModelConnectionTester {
+  test(
+    model: ModelConfig,
+    draftKey: string | undefined,
+    signal: AbortSignal,
+  ): Promise<import('@digital-worker/contracts').ModelProbeResult>;
 }
 export interface AgentRuntime {
   execute(

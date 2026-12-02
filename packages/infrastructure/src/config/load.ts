@@ -94,6 +94,7 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     });
     for (const w of workers) w.modelId = 'local-demo';
   }
+  new Registry(models);
   const catalog: Catalog = { models, workers, policies, skills };
   const mcpPath = resolve(root, 'config/mcp.yaml');
   const mcpServers = z.array(mcpServerConfigSchema).parse(

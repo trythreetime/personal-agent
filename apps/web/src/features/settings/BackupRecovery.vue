@@ -149,7 +149,8 @@ defineExpose({ refresh: load });
       </li>
     </ul>
     <p class="backup-footnote">
-      已有备份和服务端环境配置会保留。外部备份请先将完整备份目录放回本机数据目录的 backups 文件夹。
+      已有备份、当前模型配置及凭证和服务端环境配置会保留。外部备份请先将完整备份目录放回本机数据目录的
+      backups 文件夹。
     </p>
   </Card>
   <Modal

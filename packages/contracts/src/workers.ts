@@ -45,6 +45,11 @@ export interface WorkerOptionsDto {
     enabled: boolean;
     ready: boolean;
     mode: 'demo' | 'live';
+    model: string;
+    displayName: string;
+    providerId: string | null;
+    providerName: string | null;
+    unavailableReason: 'provider_disabled' | 'model_disabled' | 'credentials_missing' | null;
   }>;
   policies: Array<{
     id: string;

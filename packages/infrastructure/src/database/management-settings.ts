@@ -195,7 +195,6 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
               'mcp_servers',
               'digital_workers',
               'skill_catalog',
-              'model_configs',
               'permission_policies',
             ])
               this.client.prepare(`DELETE FROM ${table}`).run();

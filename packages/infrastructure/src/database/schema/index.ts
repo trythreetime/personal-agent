@@ -29,6 +29,46 @@ export const workers = sqliteTable('digital_workers', {
 export const models = sqliteTable('model_configs', {
   id: text().primaryKey(),
   data: text({ mode: 'json' }).$type<Catalog['models'][number]>().notNull(),
+  managed: integer({ mode: 'boolean' }).notNull().default(false),
+});
+export const modelSettings = sqliteTable('model_settings', {
+  id: integer().primaryKey(),
+  revision: integer().notNull(),
+});
+export const modelCredentials = sqliteTable('model_credentials', {
+  ref: text().primaryKey(),
+  modelId: text()
+    .notNull()
+    .references(() => models.id),
+  value: text().notNull(),
+});
+export const modelProviders = sqliteTable('model_providers', {
+  id: text().primaryKey(),
+  data: text({ mode: 'json' })
+    .$type<import('@digital-worker/core').ModelProviderConfig>()
+    .notNull(),
+});
+export const modelProviderModels = sqliteTable(
+  'model_provider_models',
+  {
+    modelId: text()
+      .primaryKey()
+      .references(() => models.id),
+    providerId: text()
+      .notNull()
+      .references(() => modelProviders.id),
+    data: text({ mode: 'json' })
+      .$type<import('@digital-worker/contracts').ProviderModelConfig>()
+      .notNull(),
+  },
+  (t) => [index('model_provider_members').on(t.providerId)],
+);
+export const modelProviderCredentials = sqliteTable('model_provider_credentials', {
+  ref: text().primaryKey(),
+  providerId: text()
+    .notNull()
+    .references(() => modelProviders.id),
+  value: text().notNull(),
 });
 export const skills = sqliteTable('skill_catalog', {
   id: text().primaryKey(),

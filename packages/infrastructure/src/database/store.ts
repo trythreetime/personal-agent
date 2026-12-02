@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import {
   emptyUsage,
   PlatformError,
+  modelDisplayName,
   type PlatformStore,
   type Catalog,
   type UploadRecord,
@@ -24,6 +25,7 @@ import {
 } from '@digital-worker/contracts';
 import * as s from './schema/index.js';
 import { SqliteManagementSettingsStore } from './management-settings.js';
+import { SqliteModelSettingsStore } from './model-settings.js';
 
 const restoreTables = [
   'model_configs',
@@ -98,11 +100,22 @@ export class SqlitePlatformStore implements PlatformStore {
   managementSettings(catalog: Pick<Catalog, 'models' | 'policies'>) {
     return new SqliteManagementSettingsStore(this.client, catalog);
   }
+  modelSettings() {
+    return new SqliteModelSettingsStore(this.client);
+  }
   inspectBackup() {
     const entries = this.client
       .prepare("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
       .all() as Array<{ type: string; name: string }>;
-    const tables = new Set<string>([...restoreTables, '_migrations']);
+    const tables = new Set<string>([
+      ...restoreTables,
+      '_migrations',
+      'model_settings',
+      'model_credentials',
+      'model_providers',
+      'model_provider_models',
+      'model_provider_credentials',
+    ]);
     if (
       entries.filter((entry) => entry.type === 'table').length !== tables.size ||
       entries.some(
@@ -127,6 +140,8 @@ export class SqlitePlatformStore implements PlatformStore {
       ['run_events', ['data']],
       ['digital_workers', ['data']],
       ['model_configs', ['data']],
+      ['model_providers', ['data']],
+      ['model_provider_models', ['data']],
       ['permission_policies', ['data']],
     ] as const)
       for (const row of this.client
@@ -204,6 +219,7 @@ export class SqlitePlatformStore implements PlatformStore {
               )
               .run();
           }
+          this.client.prepare('UPDATE model_configs SET managed=0').run();
           this.client
             .prepare(
               'UPDATE configuration_state SET workersRevision=?,skillsRevision=?,mcpRevision=?,lastResetId=? WHERE id=1',
@@ -212,16 +228,18 @@ export class SqlitePlatformStore implements PlatformStore {
           this.client
             .prepare('UPDATE mcp_servers SET configurationRevision=?')
             .run(next.mcp.revision);
-          for (const [table, values] of [
-            ['model_configs', catalog.models],
-            ['permission_policies', catalog.policies],
-          ] as const)
-            for (const entry of values)
-              this.client
-                .prepare(
-                  `INSERT INTO ${table}(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
-                )
-                .run(entry.id, JSON.stringify(entry));
+          for (const model of catalog.models)
+            this.client
+              .prepare(
+                'INSERT INTO model_configs(id,data,managed) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,managed=excluded.managed',
+              )
+              .run(model.id, JSON.stringify(model), model.provider === 'demo' ? 0 : 1);
+          for (const policy of catalog.policies)
+            this.client
+              .prepare(
+                'INSERT INTO permission_policies(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
+              )
+              .run(policy.id, JSON.stringify(policy));
           if ((this.client.pragma('foreign_key_check') as unknown[]).length)
             throw new Error('Restored foreign keys invalid');
         })
@@ -271,7 +289,10 @@ export class SqlitePlatformStore implements PlatformStore {
       name: field('name') || id,
       role: field('role'),
       description: field('description'),
-      modelName: typeof model.name === 'string' ? model.name : field('modelId'),
+      modelName: modelDisplayName(
+        typeof model.name === 'string' ? model.name : field('modelId'),
+        typeof model.model === 'string' ? model.model : undefined,
+      ),
       mode: model.provider === 'demo' ? 'demo' : 'live',
     };
   }

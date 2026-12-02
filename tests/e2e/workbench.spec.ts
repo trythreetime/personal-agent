@@ -303,9 +303,13 @@ test('MCP 管理页测试连接、新增绑定、编辑、停用和删除，刷�
   await page.reload();
   await expect(row).toContainText('已停用');
   await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    .toBe(true);
+  await page.screenshot({
+    path: 'test-results/mcp-model-navigation-mobile.png',
+    animations: 'disabled',
+  });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await row.getByRole('button', { name: '删除', exact: true }).click();
   await page

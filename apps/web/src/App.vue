@@ -21,6 +21,7 @@ import {
   ApiOutlined,
   BookOutlined,
   SettingOutlined,
+  CloudServerOutlined,
 } from '@ant-design/icons-vue';
 import { api } from './lib/api';
 import { uiLocale, uiTheme } from './ui/theme';
@@ -36,9 +37,11 @@ const currentSection = computed(() =>
       ? 'mcp'
       : route.path === '/skills'
         ? 'skills'
-        : route.path === '/settings'
-          ? 'settings'
-          : 'workers',
+        : route.path === '/models'
+          ? 'models'
+          : route.path === '/settings'
+            ? 'settings'
+            : 'workers',
 );
 const selectedKeys = computed(() => [currentSection.value]);
 const sectionTitle = computed(
@@ -49,6 +52,7 @@ const sectionTitle = computed(
       mcp: 'MCP 管理',
       skills: 'Skill 管理',
       settings: '系统设置',
+      models: '模型管理',
     })[currentSection.value],
 );
 onMounted(async () => {
@@ -95,6 +99,10 @@ onMounted(async () => {
               ><template #icon><BookOutlined aria-hidden="true" /></template
               ><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem
             >
+            <MenuItem key="models"
+              ><template #icon><CloudServerOutlined aria-hidden="true" /></template
+              ><RouterLink to="/models">模型管理</RouterLink></MenuItem
+            >
             <MenuItem key="settings"
               ><template #icon><SettingOutlined aria-hidden="true" /></template
               ><RouterLink to="/settings">系统设置</RouterLink></MenuItem
@@ -124,6 +132,7 @@ onMounted(async () => {
               <MenuItem key="history"><RouterLink to="/history">执行记录</RouterLink></MenuItem>
               <MenuItem key="mcp"><RouterLink to="/mcp">MCP 管理</RouterLink></MenuItem>
               <MenuItem key="skills"><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem>
+              <MenuItem key="models"><RouterLink to="/models">模型</RouterLink></MenuItem>
               <MenuItem key="settings"><RouterLink to="/settings">设置</RouterLink></MenuItem>
             </Menu>
           </nav>

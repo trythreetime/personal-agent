@@ -12,3 +12,5 @@ export * from './config/management-settings.js';
 export * from './database/management-settings.js';
 export * from './files/factory-reset.js';
 export * from './files/backup-recovery.js';
+export * from './credentials/managed-models.js';
+export * from './models/catalog.js';

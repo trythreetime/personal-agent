@@ -12,6 +12,7 @@ import {
   Spin,
   Switch,
   Textarea,
+  type SelectProps,
 } from 'ant-design-vue';
 import {
   workerWriteSchema,
@@ -49,6 +50,53 @@ const toolNames: Record<string, string> = {
 const selectedPolicy = computed(() =>
   options.value?.policies.find((item) => item.id === form.permissionPolicyId),
 );
+const modelOptions = computed(() => {
+  type Choice = {
+    value: string;
+    label: string;
+    title: string;
+    model: string;
+    alias: string;
+    state: string;
+    searchText: string;
+  };
+  const groups = new Map<string, { label: string; key: string; options: Choice[] }>();
+  for (const model of options.value?.models ?? []) {
+    const key = model.providerId ?? (model.mode === 'demo' ? 'local-demo' : 'other');
+    const provider = model.providerName ?? (model.mode === 'demo' ? '本地演示' : '其他模型');
+    const state =
+      model.unavailableReason === 'provider_disabled'
+        ? '提供商已停用'
+        : model.unavailableReason === 'model_disabled'
+          ? '模型已停用'
+          : model.unavailableReason === 'credentials_missing'
+            ? '未配置凭证'
+            : '';
+    const label = provider + ' / ' + model.model + (state ? ' · ' + state : '');
+    if (!groups.has(key)) groups.set(key, { key, label: provider, options: [] });
+    groups.get(key)!.options.push({
+      value: model.id,
+      label,
+      title: label,
+      model: model.model,
+      alias:
+        model.displayName !== model.model && model.displayName !== provider
+          ? model.displayName
+          : '',
+      state,
+      searchText: [provider, model.model, model.displayName].join(' '),
+    });
+  }
+  return [...groups.values()];
+});
+const filterModelOption: Exclude<SelectProps['filterOption'], boolean | undefined> = (
+  input,
+  option,
+) =>
+  String(option?.searchText ?? '')
+    .toLowerCase()
+    .includes(input.toLowerCase());
+
 async function load() {
   loading.value = true;
   error.value = '';
@@ -175,13 +223,27 @@ onMounted(load);
         ><Select
           id="worker-model"
           v-model:value="form.modelId"
-          :options="
-            options.models.map((item) => ({
-              value: item.id,
-              label: item.name + (!item.enabled ? ' · 已停用' : !item.ready ? ' · 未配置凭证' : ''),
-            }))
-          "
-      /></FormItem>
+          show-search
+          placeholder="搜索提供商或具体模型"
+          popup-class-name="worker-model-dropdown"
+          :dropdown-style="{ maxWidth: 'calc(100vw - 48px)', minWidth: 0 }"
+          :filter-option="filterModelOption"
+          :options="modelOptions"
+        >
+          <template #option="option">
+            <span v-if="option.options">{{ option.label }}</span>
+            <div v-else class="worker-model-choice">
+              <span class="worker-model-id">{{ option.model }}</span>
+              <span v-if="option.alias || option.state" class="worker-model-caption">{{
+                [option.alias, option.state].filter(Boolean).join(' · ')
+              }}</span>
+            </div>
+          </template>
+        </Select>
+        <p class="worker-editor-hint">
+          按提供商选择具体模型；停用或未配置凭证的模型无法执行新任务。
+        </p>
+      </FormItem>
       <FormItem label="工具权限" html-for="worker-policy" required
         ><Select
           id="worker-policy"
@@ -251,3 +313,22 @@ onMounted(load);
     >
   </Drawer>
 </template>
+
+<style scoped>
+.worker-model-choice {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.6;
+}
+.worker-model-id {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.worker-model-caption {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: #8b98ad;
+}
+</style>

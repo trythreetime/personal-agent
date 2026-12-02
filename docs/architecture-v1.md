@@ -20,9 +20,9 @@
 
 | 能力 | 第一版交付 | 后续扩展 |
 | --- | --- | --- |
-| Web | 数字人新增/编辑/启停/删除与绑定、卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP 与 Skill 管理 | 模型配置后台 |
+| Web | 数字人新增/编辑/启停/删除与绑定、卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP / Skill / 模型管理与系统设置 | 更多供应商适配 |
 | 数字人 | 首次导入、网页新增/编辑/启停/删除、模型与技能/MCP 绑定、配置校验与任务快照 | 岗位模板 |
-| 模型 | 配置注册、按数字人绑定；完成一个真实模型的闭环 | 新增模型协议与供应商适配 |
+| 模型 | 网页新增/编辑/启停、两种协议连接测试、服务端凭证、数字人绑定和任务快照 | 新增供应商协议适配 |
 | 工具 | 注册、Schema 校验、授权、受控执行、MCP 只读工具 | 写文件、通用 HTTP、其他 Agent |
 | 技能 | 发现元数据、网页新增/编辑/删除与绑定、文本资源校验、内容版本与任务快照、按需读取正文和引用文件 | 安装包、历史版本回滚 |
 | Runtime | Agent 构建、SDK 执行、流式事件、超时、取消、轮次限制 | 审批恢复、协作、结构化输出策略 |
@@ -110,6 +110,8 @@ personal-agent/
 │   └── web/
 │       ├── src/
 │       │   ├── features/
+│       │   │   ├── models/
+│       │   │   │   └── ModelActions.vue
 │       │   │   ├── tasks/
 │       │   │   │   └── useRun.ts
 │       │   │   └── workers/
@@ -123,6 +125,7 @@ personal-agent/
 │       │   ├── pages/
 │       │   │   ├── History.vue
 │       │   │   ├── Mcp.vue
+│       │   │   ├── Models.vue
 │       │   │   └── Workers.vue
 │       │   ├── ui/
 │       │   │   └── theme.ts
@@ -162,7 +165,8 @@ personal-agent/
 │   │   │   ├── mcp/
 │   │   │   │   └── index.ts
 │   │   │   ├── models/
-│   │   │   │   └── index.ts
+│   │   │   │   ├── index.ts
+│   │   │   │   └── probe.ts
 │   │   │   ├── runner/
 │   │   │   │   ├── demo.ts
 │   │   │   │   └── index.ts
@@ -175,6 +179,7 @@ personal-agent/
 │   │   │   ├── events.ts
 │   │   │   ├── index.ts
 │   │   │   ├── mcp.ts
+│   │   │   ├── models.ts
 │   │   │   ├── runs.ts
 │   │   │   ├── sessions.ts
 │   │   │   ├── tasks.ts
@@ -191,6 +196,7 @@ personal-agent/
 │   │   │   │   │   └── management.ts
 │   │   │   │   ├── tools/
 │   │   │   │   │   └── invoker.ts
+│   │   │   │   ├── models/management.ts
 │   │   │   │   ├── skills/management.ts
 │   │   │   │   ├── workers/management.ts
 │   │   │   │   ├── settings.ts
@@ -207,7 +213,9 @@ personal-agent/
 │       │   ├── 0001_initial.sql
 │       │   ├── 0002_conversations.sql
 │       │   ├── 0003_managed_configuration.sql
-│       │   └── 0004_factory_reset.sql
+│       │   ├── 0004_factory_reset.sql
+│       │   ├── 0005_soft_deletion.sql
+│       │   └── 0006_managed_models.sql
 │       ├── src/
 │       │   ├── config/
 │       │   │   ├── load.ts
@@ -216,11 +224,13 @@ personal-agent/
 │       │   │   ├── skill-settings.ts  # 旧配置导入
 │       │   │   └── mcp-settings.ts    # 旧配置导入
 │       │   ├── credentials/
-│       │   │   └── environment.ts
+│       │   │   ├── environment.ts
+│       │   │   └── managed-models.ts
 │       │   ├── database/
 │       │   │   ├── schema/
 │       │   │   │   └── index.ts
 │       │   │   ├── management-settings.ts  # 配置事务存储
+│       │   │   ├── model-settings.ts  # 模型目录与凭证版本事务
 │       │   │   └── store.ts
 │       │   ├── files/
 │       │   │   └── store.ts
@@ -310,6 +320,7 @@ Core 使用 contracts 中稳定的状态、事件和通用数据 Schema；HTTP �
 | 创建任务与终态事务 | PlatformStore 的 createTask 与 finish | Infrastructure 内部完成原子写入，Core 不持有 SQL 事务对象 |
 | `FileStore` | Core ports | infrastructure/files 实现上传存储、读取与工作目录 |
 | 技能管理与快照 | Core application/skills、SkillCompiler / SkillSettingsStore ports | Infrastructure config/skills 解析 YAML 与计算版本、database/management-settings 统一事务持久化；server/bootstrap 装配，Web 仅依赖 contracts |
+| 模型管理与连接测试 | Core ModelManagement / ModelSettingsStore / ModelCredentials / ModelConnectionTester | Infrastructure 持久化目录和凭证版本，agent-runtime 使用真实 SDK 测试两种协议，server/bootstrap 装配 |
 | `CredentialResolver` | Core ports | infrastructure/credentials 实现，仅 Runtime 模型适配器调用 |
 | `Logger` | Core ports | infrastructure/logging 实现 |
 | 模型技能工具注册表 | Core domain 的 Registry | 以不同类型实例注册，启动校验重复 ID 与绑定引用 |
@@ -363,9 +374,9 @@ Worker 的人格与头像是可选字段，workspace 由服务端根据 workerId
 
 必要约束：外键启用；`agent_runs(taskId, attempt)` 唯一；`run_events(runId, seq)` 唯一；提交幂等键唯一；Upload 首次绑定后不重新分配所属会话。任务列表按创建时间与插入顺序稳定排序并分页。新增迁移按四位编号顺序执行，已应用迁移的 hash 不得改变；迁移事务完成前执行外键完整性校验。
 
-运行时能力绑定使用 worker 配置中的 ID 数组，启动校验引用完整性；持久化配置以 SQLite 关系表为准，读取时装配数组。数字人、技能和 MCP 的文件配置仅是首次导入种子，网页管理后数据库为权威来源；模型与权限策略仍由服务端配置文件维护。任务、文件绑定、消息和运行快照以数据库为准。工具执行函数只存在于代码注册表，不存入数据库。
+运行时能力绑定使用 worker 配置中的 ID 数组，启动校验引用完整性；持久化配置以 SQLite 关系表为准，读取时装配数组。数字人、技能和 MCP 的文件配置仅是首次导入种子，网页管理后数据库为权威来源；模型由网页管理及独立 SQLite 模型目录维护，文件仅作为首次导入种子；权限策略仍由服务端配置文件维护。任务、文件绑定、消息和运行快照以数据库为准。工具执行函数只存在于代码注册表，不存入数据库。
 
-运行快照保存所选数字人、模型非敏感配置、权限和绑定技能的正文及资源快照；正文仍需经工具调用才进入模型上下文。技能内容 hash 作为技能版本，Run 中保存的完整配置是运行版本依据。数字人、技能及 MCP 的网页配置更新立即作用于新任务；模型和权限策略文件在下次启动导入，活动及排队 Run 使用已固定版本。MCP 工具保存配置和 Schema 的 hash 与非敏感修订号；网页变更立即作用于新任务，活动和排队任务保留原工具与凭证闭包，重启后拒绝不匹配的旧任务调用。密钥解析结果、回调函数和 SDK 实例不进入快照。
+运行快照保存所选数字人、模型非敏感配置、权限和绑定技能的正文及资源快照；正文仍需经工具调用才进入模型上下文。技能内容 hash 作为技能版本，Run 中保存的完整配置是运行版本依据。数字人、技能、MCP 及模型的网页配置更新立即作用于新任务；模型文件仅首次导入，权限策略文件在下次启动导入，活动及排队 Run 使用已固定版本。MCP 工具保存配置和 Schema 的 hash 与非敏感修订号；网页变更立即作用于新任务，活动和排队任务保留原工具与凭证闭包，重启后拒绝不匹配的旧任务调用。密钥解析结果、回调函数和 SDK 实例不进入快照。
 
 ## 七 启动装配与运行生命周期
 
@@ -440,6 +451,16 @@ queued  → running → succeeded
 
 | 接口 | 语义 |
 | --- | --- |
+| `GET /api/model-providers` / `GET /api/model-providers/:id` | 提供商安全摘要、模型数量及子模型配置，不回显凭证 |
+| `POST /api/model-providers` / `PUT /api/model-providers/:id` | 按修订保存共享连接、默认协议及凭证，重新编译全部子模型 |
+| `POST /api/model-providers/discover` | 使用提供商连接或草稿获取模型 ID，不写入业务数据 |
+| `POST /api/model-providers/:id/models/import` | 原子接入所选模型，同一提供商已接入的模型跳过，不修改其参数 |
+| `POST /api/model-providers/:id/models` / `PUT /api/model-providers/:id/models/:modelId` | 手动添加或编辑子模型，校验模型归属和独立参数 |
+| `POST /api/model-providers/:id/models/:modelId/probe` | 以当前有效连接及参数测试指定模型 |
+| `GET /api/models` / `GET /api/models/:id` | 安全模型配置、是否已保存凭证、就绪与绑定计数，不回显密钥或内部凭证引用 |
+| `POST /api/models` / `PUT /api/models/:id` | 按模型修订新增/编辑/启停，保存后立即更新新任务目录 |
+| `POST /api/models/discover` | 根据草稿接口与凭证获取供应商模型 ID；复用已保存凭证，不保存配置、不创建业务记录 |
+| `POST /api/models/probe` | 测试草稿连接，只返回耗时，不保存草稿或创建业务记录 |
 | `GET /api/health` | 就绪与非敏感版本信息 |
 | `GET /api/system/backups` / `GET /api/system/backups/:id/preview` | 完整备份的安全摘要、有效性和恢复范围预览 |
 | `POST /api/system/restore-backup` | 校验确认/内容摘要/修订/计数，先备份当前状态，再整体恢复配置、历史和文件 |
@@ -571,7 +592,7 @@ Core WorkerManagement 负责身份、职责、模型/策略引用、技能和 MC
 
 数字人身份与两个反向绑定索引必须同时提交，因此 ManagementSettings 为 Worker/Skill/MCP 三个管理用例提供共享串行队列及 ManagementStateStore 端口。Infrastructure SqliteManagementSettingsStore 在同一 SQLite 连接上使用 IMMEDIATE 事务保存实体、资源、白名单、绑定和修订号，成功后才同步发布内存注册表。写入失败整体回滚；提交时在事务内比较原修订号，拒绝其他连接的过期写入。各目录仍保留原修订冲突规则和管理 API。配置列表从内存注册表提供，首版仍按单服务实例运行，不将事务保护视为多实例执行调度支持。
 
-0003_managed_configuration.sql 为 digital_workers 和 skill_catalog 增加托管配置字段，新增 skill_resources、worker_skills、mcp_servers、mcp_allowed_tools、worker_mcp_servers、mcp_credentials 和 configuration_state。旧 data 列仅保留为兼容目录缓存，托管配置读取类型明确的新列与关系表，缓存导入和任务创建不覆盖托管字段。旧会话、任务、上传、消息、事件与快照结构不变；旧迁移不修改。模型与权限策略仍由服务端文件维护，数据库目录为其外键提供对应行。
+0003_managed_configuration.sql 为 digital_workers 和 skill_catalog 增加托管配置字段，新增 skill_resources、worker_skills、mcp_servers、mcp_allowed_tools、worker_mcp_servers、mcp_credentials 和 configuration_state。旧 data 列仅保留为兼容目录缓存，托管配置读取类型明确的新列与关系表，缓存导入和任务创建不覆盖托管字段。旧会话、任务、上传、消息、事件与快照结构不变；旧迁移不修改。模型目录现由网页管理及独立 SQLite 模型目录维护，权限策略仍由服务端文件维护；数据库目录为外键提供对应行。
 
 首次配置初始化优先读取 management-settings.json，其次兼容旧 skill-settings.json / mcp-settings.json，再使用 YAML 预设；迁入过程与初始化标记同一事务提交，旧文件只读取并保留。configuration_state 存在后只读数据库，空配置不重新导入预设，损坏不回退。MCP 网页凭证存入独立内部表，保持只写不回显；数据库及其 WAL/SHM 文件设为 0600，不宣称加密。演示运行时覆盖实际执行模型，不覆盖持久化模型选择。停用阻止新任务，已提交任务继续沿用快照，保留历史。详细字段、迁移和备份方式见 [配置数据库与迁移](configuration-storage.md)。
 
@@ -580,6 +601,22 @@ Core WorkerManagement 负责身份、职责、模型/策略引用、技能和 MC
 数字人和技能删除共用 DeletionDialog 确认弹框，展示目标、绑定及历史影响，并携带预览目录修订；并发变更返回 409，刷新范围后才可重新确认。卡片和表格复用 WorkerActions / SkillActions 操作入口。
 
 Core WorkerManagement / SkillManagement 经共享队列提交配置事务，0005 为两个目录增加 deletedAt。逻辑删除保留 ID 与历史外键，数字人删除同时解除技能和 MCP 绑定，技能删除移除当前技能绑定；成功后更新运行时注册表。历史数字人只返回 archived=true 的安全摘要，禁止新建会话或任务；数据库任务写入再次检查删除标记，已有幂等请求仍可重放。活动及排队任务继续使用原快照，新任务不再获得已删除能力。技能正文及参考资料仍在数据库保留；重启不恢复预设。全量恢复出厂设置清空历史后可恢复内置配置。详见 [单项删除验收](deletion-verification.md)。
+
+### 模型管理
+
+Models 页面使用共用 DirectoryPage / DirectoryCard 展示提供商卡片或表格。ProviderEditor 配置一次接口地址、适配类型、默认协议与凭证；ProviderModels 抽屉获取可搜索的供应商列表，勾选批量接入，或手动添加。每个子模型独立保存显示名称、模型 ID、输出上限、思考模式、启停和可选协议覆盖，数字人绑定具体模型的内部 ID。同一供应商可以有多组账号连接。停用提供商只影响有效可用性，不覆盖子模型保存的启停选择。
+
+数字人模型选项通过 Core ModelManagement.workerModels 查询回调装配到 WorkerManagement，返回提供商身份、原始模型名、别名和安全不可用原因；不返回地址或凭证引用。WorkerEditor 使用分组 Select 支持按提供商/模型/别名搜索，选择值仍为既有模型内部 ID，提供商、模型停用及缺失凭证分别标注。当前数字人展示补充具体模型名，查询不更改配置和历史快照。
+
+Core ModelManagement 经共享管理队列校验身份、归属、修订及重复模型，以 ModelSettingsStore 事务保存提供商、子模型、不可变凭证版本和编译后的 ModelConfig，同时提升模型及数字人修订。compileProviderModels 将连接和模型参数合成为原运行时契约，继承默认协议或使用模型覆盖；Runtime 与任务快照不依赖提供商实体。发布发生在数据库提交之后。0007_model_providers.sql 新增 model_providers、model_provider_models 与 model_provider_credentials；0006 及既有迁移保持不变。model_configs 为当前编译缓存及历史外键，model_credentials 保留旧版本。
+
+启动时 SqliteModelSettingsStore 为未建立关系的旧模型回填提供商：仅当地址、适配类型和凭证引用完全相同时合并，以首个模型 ID 作为提供商 ID；保留所有模型 ID、模型启停、差异协议、凭证引用与历史记录。无子模型的提供商也可独立保存凭证。新凭证进入 model_provider_credentials，旧版本不删除；ManagedModelCredentials 服务端统一解析两类版本。环境变量值仍由当前进程解析。历史备份恢复及出厂重置保留当前提供商、模型和凭证，旧源备份在私有副本上迁移。
+
+模型发现经 ModelCatalogReader 端口，由 Infrastructure HTTP GET 访问 Base URL 下的 /models；只返回去重排序的 ID，禁止重定向，限制 20 秒、1MiB 和 5000 项，不写入配置、凭证或任务。网页关闭选择窗口时取消请求，拒绝迟到结果；列表不保证模型适合当前协议，用户可在接入后测试。OpenAIModelTester 位于 agent-runtime，经真实 SDK 对单个模型发送无工具短请求，返回脱敏耗时或错误，不创建 Task/Run；服务关闭取消发现与测试。内部演示模型不进入管理目录。
+
+子模型编辑打开时固定保存修订，后台刷新不会抬高旧表单提交版本；抽屉忽略过期读取，写入与配置刷新使旧测试结果失效。已保存模型测试直接使用其编译配置，避免将组合显示名称重新套入草稿字段长度限制。模型显示函数供当前数字人、归档详情和新执行事件复用；不改写已存事件或任务快照。
+
+/api/model-providers 是网页写入入口。原 /api/models 读接口继续提供编译后的安全模型目录，旧写接口保留兼容并同步提供商关系；对多模型共享连接，旧单模型写接口拒绝更新，要求从提供商及其子模型入口修改，避免把有效参数误写为原始配置。详情及分轮验收见 [模型管理验收](model-verification.md)。
 
 ### 恢复出厂设置
 

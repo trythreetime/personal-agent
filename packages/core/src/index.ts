@@ -8,3 +8,5 @@ export * from './application/settings.js';
 export * from './application/system/factory-reset.js';
 export * from './application/system/backup-restore.js';
 export * from './application/workers/management.js';
+export * from './application/models/management.js';
+export * from './domain/model-providers.js';

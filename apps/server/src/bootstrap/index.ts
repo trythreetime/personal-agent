@@ -8,10 +8,12 @@ import {
   ManagementSettings,
   FactoryReset,
   BackupRestore,
+  ModelManagement,
   managedMcpTokenRef,
   type AgentRuntime,
   type CredentialResolver,
   type McpConnector,
+  type ModelConnectionTester,
 } from '@digital-worker/core';
 import {
   loadConfiguration,
@@ -25,14 +27,21 @@ import {
   LocalFactoryResetBackup,
   LocalBackupRecovery,
   initialManagementState,
+  ManagedModelCredentials,
+  HttpModelCatalogReader,
 } from '@digital-worker/infrastructure';
-import { OpenAIAgentRuntime, McpToolRegistry } from '@digital-worker/agent-runtime';
+import {
+  OpenAIAgentRuntime,
+  McpToolRegistry,
+  OpenAIModelTester,
+} from '@digital-worker/agent-runtime';
 
 export interface BootstrapOptions {
   root: string;
   dataDir?: string;
   env?: NodeJS.ProcessEnv;
   runtime?: AgentRuntime;
+  modelTester?: ModelConnectionTester;
   limits?: { timeoutMs?: number; maxTurns?: number };
 }
 export async function bootstrap(options: BootstrapOptions) {
@@ -48,7 +57,7 @@ export async function bootstrap(options: BootstrapOptions) {
     ? resolve(dataDir, 'workspaces')
     : resolve(root, 'workspaces');
   const files = new LocalFileStore(uploadRoot, workspaceRoot);
-  const credentials = new EnvironmentCredentials(env);
+  const credentials = new ManagedModelCredentials(new EnvironmentCredentials(env));
   const logger = createLogger();
   const runtime = options.runtime ?? new OpenAIAgentRuntime(credentials);
   const scopedCredentials = (secrets: Record<string, string>): CredentialResolver => {
@@ -103,9 +112,18 @@ export async function bootstrap(options: BootstrapOptions) {
   const defaults = initialManagementState(loaded);
   const backupRecovery = new LocalBackupRecovery(dataDir, resetBackup, store, catalog);
   let state;
+  let modelState;
   try {
     await resetBackup.recover();
     await backupRecovery.recoverStaging();
+    modelState = await store
+      .modelSettings()
+      .initialize(catalog.models.filter((model) => model.provider !== 'demo'));
+    catalog.models = [
+      ...modelState.entries,
+      ...catalog.models.filter((model) => model.provider === 'demo'),
+    ];
+    credentials.publish(modelState.secrets);
     state = await settingsStore.load();
     if (!state) {
       const legacy = new LegacyManagementSettingsLoader(
@@ -156,7 +174,19 @@ export async function bootstrap(options: BootstrapOptions) {
     platform,
     settings,
   );
-  const workers = new WorkerManagement(settings, platform, skills, mcp);
+  const models = new ModelManagement(
+    store.modelSettings(),
+    settings,
+    platform,
+    credentials,
+    options.modelTester ?? new OpenAIModelTester(credentials),
+    modelState,
+    catalog,
+    new HttpModelCatalogReader(credentials),
+  );
+  const workers = new WorkerManagement(settings, platform, skills, mcp, () =>
+    models.workerModels(),
+  );
   const factoryReset = new FactoryReset(
     settings,
     platform,
@@ -182,9 +212,21 @@ export async function bootstrap(options: BootstrapOptions) {
     await mcp.initialize([]);
     await settings.commit(settings.snapshot());
     await platform.start();
-    return { platform, store, limits, logger, mcp, skills, workers, factoryReset, backupRestore };
+    return {
+      platform,
+      store,
+      limits,
+      logger,
+      mcp,
+      skills,
+      workers,
+      models,
+      factoryReset,
+      backupRestore,
+    };
   } catch (error) {
     await factoryReset.close();
+    await models.close();
     await backupRestore.close();
     await workers.close();
     await skills.close();

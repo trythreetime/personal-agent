@@ -20,6 +20,7 @@ export class WorkerManagement {
     private platform: AgentPlatform,
     private skills: SkillManagement,
     private mcp: McpManagement,
+    private modelChoices: () => WorkerOptionsDto['models'],
   ) {}
   list(): WorkerListDto {
     return {
@@ -31,6 +32,7 @@ export class WorkerManagement {
     return {
       revision: this.list().revision,
       ...this.platform.workerOptions(),
+      models: this.modelChoices(),
       skills: this.skills
         .list()
         .items.map(({ id, name, description }) => ({ id, name, description })),

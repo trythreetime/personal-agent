@@ -420,7 +420,13 @@ test('新数字人的技能绑定不能扩大策略权限，失败前不持久�
   );
   await skills.initialize([]);
   await mcp.initialize([]);
-  const workers = new WorkerManagement(settings, platform, skills, mcp);
+  const workers = new WorkerManagement(
+    settings,
+    platform,
+    skills,
+    mcp,
+    () => platform.workerOptions().models,
+  );
   await expect(
     workers.save({ ...(await value(s)), expectedRevision: 0, mcpServerIds: [] }),
   ).rejects.toMatchObject({ code: 'SKILL_TOOLS_NOT_AUTHORIZED' });

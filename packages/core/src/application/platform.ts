@@ -6,6 +6,7 @@ import {
 } from '@digital-worker/contracts';
 import {
   PlatformError,
+  modelDisplayName,
   Registry,
   type Catalog,
   type ToolDefinition,
@@ -158,7 +159,16 @@ export class AgentPlatform {
     return {
       models: this.models.all().map((model) => ({
         id: model.id,
-        name: model.name,
+        name: modelDisplayName(model.name, model.model),
+        model: model.model,
+        displayName: model.name,
+        providerId: null,
+        providerName: null,
+        unavailableReason: !model.enabled
+          ? ('model_disabled' as const)
+          : model.provider !== 'demo' && !this.deps.credentials.available(model.apiKeyRef)
+            ? ('credentials_missing' as const)
+            : null,
         enabled: model.enabled,
         ready:
           model.enabled &&
@@ -172,6 +182,13 @@ export class AgentPlatform {
         readSkillResources: policy.readSkillResources,
       })),
     };
+  }
+  applyModels(models: Catalog['models']) {
+    for (const worker of this.workers.all())
+      if (!models.some((model) => model.id === worker.modelId))
+        throw new PlatformError('MODEL_IN_USE', '数字人引用的模型不能移除', 409);
+    this.models = new Registry(models);
+    this.deps.catalog = { ...this.deps.catalog, models };
   }
   validateWorker(worker: Worker) {
     this.models.get(worker.modelId);
@@ -270,7 +287,7 @@ export class AgentPlatform {
           return { id: s.id, name: s.name, description: s.description };
         }),
         tools: w.toolIds,
-        modelName: model.name,
+        modelName: modelDisplayName(model.name, model.model),
         mode: model.provider === 'demo' ? 'demo' : 'live',
         ready,
         unavailableReason: ready
@@ -279,7 +296,7 @@ export class AgentPlatform {
             ? '该数字人已停用，仍可查看历史会话'
             : !model.enabled
               ? '该数字人绑定的模型已停用'
-              : '请在服务端 .env 配置模型 API Key 后重启服务',
+              : '请在模型管理中配置凭证，或设置对应的服务端环境变量',
       };
     });
   }
@@ -378,7 +395,11 @@ export class AgentPlatform {
     if (worker.status !== 'active' || !model.enabled)
       throw new PlatformError('WORKER_DISABLED', '数字人或模型已停用', 409);
     if (model.provider !== 'demo' && !this.deps.credentials.available(model.apiKeyRef))
-      throw new PlatformError('MODEL_NOT_CONFIGURED', '请先在服务端 .env 配置模型 API Key', 409);
+      throw new PlatformError(
+        'MODEL_NOT_CONFIGURED',
+        '请先在模型管理中配置凭证或对应的服务端环境变量',
+        409,
+      );
     const policy = this.policies.get(worker.permissionPolicyId);
     const snapshot: ExecutionSnapshot = {
       worker,
@@ -478,7 +499,7 @@ export class AgentPlatform {
           type: 'run.started',
           payload: {
             workerName: run.snapshot.worker.name,
-            modelName: run.snapshot.model.name,
+            modelName: modelDisplayName(run.snapshot.model.name, run.snapshot.model.model),
             mode: run.snapshot.model.provider === 'demo' ? 'demo' : 'live',
           },
         });

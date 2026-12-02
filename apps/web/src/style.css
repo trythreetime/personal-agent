@@ -1262,9 +1262,12 @@ p {
   text-underline-offset: 4px;
 }
 .collection-card-actions .ant-btn-text:not(.collection-card-primary) {
-  width: 32px;
   height: 32px;
+  flex-shrink: 0;
   color: #9aa5b5;
+}
+.collection-card-actions .ant-btn-text.ant-btn-icon-only {
+  width: 32px;
 }
 .collection-card-actions .ant-btn-text:not(.collection-card-primary):hover {
   color: #365ee9;

@@ -7,7 +7,13 @@
 | 表 | 主要字段与约束 |
 | --- | --- |
 | digital_workers | 复用旧表；新增 name、role、description、instructions、modelId、permissionPolicyId、status、builtinToolIds、position、createdAt、updatedAt、managed、deletedAt；模型和策略为外键 |
-| model_configs / permission_policies | 复用现有目录表，仍从服务端配置维护，不新增网页管理功能 |
+| model_configs | 保存模型配置 JSON，0006 新增 managed 区分网页模型目录与历史缓存；模型目录为数字人外键提供对应行 |
+| model_settings | 独立的模型目录初始化标记及修订号；存在后不重新导入文件种子 |
+| model_credentials | 不可变凭证引用、modelId 外键及内部值，模型参数/快照只保存引用，API 不回显原值 |
+| model_providers | 0007 新增，提供商 ID 与安全连接配置 JSON，密钥仅用引用 |
+| model_provider_models | modelId 主键、providerId 外键与独立模型配置 JSON；保留原数字人绑定 ID，protocol 缺省表示继承 |
+| model_provider_credentials | 不可变引用、providerId 外键与内部密钥值，可在没有子模型时保存；旧 model_credentials 版本继续有效 |
+| permission_policies | 仍从服务端配置维护，不新增网页管理功能 |
 | skill_catalog | 复用旧表；新增 name、description、document、version、position、时间、managed 与 deletedAt；document 保存原始 SKILL.md，version 为正文和资源内容摘要 |
 | skill_resources | skillId + path 联合主键，保存正文和展示顺序 |
 | worker_skills | workerId + skillId 联合主键，两个外键，按技能保存绑定顺序 |
@@ -23,7 +29,7 @@
 
 ## 保存与并发
 
-Core 仍使用共享管理队列处理三个页面的更新。数据库适配器在一个 IMMEDIATE 事务中检查旧修订，写入身份、技能原文与资料、MCP、凭证和绑定，最后更新配置修订；任意 SQL 失败整体回滚，成功后才发布内存状态。
+Core 使用共享管理队列处理各目录的更新。数据库适配器在一个 IMMEDIATE 事务中检查旧修订，写入身份、技能原文与资料、MCP、凭证和绑定，最后更新配置修订；任意 SQL 失败整体回滚，成功后才发布内存状态。
 
 两个数据库连接写同一配置时，旧修订提交返回 CONFIGURATION_REVISION_CONFLICT，不覆盖先完成的写入。首次初始化竞争也受保护。运行时目录当前保存在服务内存，外部实例写入后需要重启本实例再读取；本次没有增加多实例任务调度。实体 createdAt 保留，updatedAt 在字段变化时更新，不因无变更重启而改变。
 
@@ -48,7 +54,13 @@ Core 仍使用共享管理队列处理三个页面的更新。数据库适配器
 
 原文件只读取、保留，不再被运行时写入。来源文件存在但损坏时显式报错，未成功导入不会写初始化标记；修正后可重试。空的已初始化配置不会被误判为新部署。
 
-模型和权限策略仍由 config/models.yaml、config/permissions.yaml 维护。模型凭证继续使用环境变量引用；演示模式不覆盖持久化的模型选择。
+模型目录由 0006_managed_models.sql 新增的独立初始化标记管理：首次使用当前 config/models.yaml（含模型名/地址环境覆盖）导入，随后从 model_configs 的 managed=1 记录恢复；演示模型保持内部配置，不进入网页目录。权限策略仍由 config/permissions.yaml 维护。模型凭证支持环境引用与网页平台保存，演示模式不覆盖持久化的模型选择。
+
+0007_model_providers.sql 新增提供商、模型关系及提供商凭证表，不修改既有迁移。启动时为未建立关系的旧模型按完全相同的地址、接口类型及凭证引用分组；保留模型 ID、启停、协议差异与历史凭证。新的权威配置为 model_providers 和 model_provider_models，model_configs 保存运行时编译结果及历史外键；当前无模型删除入口。
+
+提供商及模型写入复用共享管理队列，独立 IMMEDIATE 事务校验模型及当前数字人修订，原子保存共享连接、子模型参数、编译缓存及凭证版本，并提升模型和数字人修订。提供商默认协议只影响继承的子模型，停用只改变有效可用性；子模型保存的启停选择保持原样。提供商密钥轮换产生不可变引用，旧 model_credentials 与新 model_provider_credentials 的版本均供已提交任务使用；任务快照仍保存完整 ModelConfig，清除当前凭证不改历史。平台密钥为本机受限明文，不宣称加密。
+
+模型环境独立于业务备份恢复：恢复和出厂重置保留当前提供商及子模型目录、model_settings、model_credentials 和 model_provider_credentials；历史 model_configs 缓存恢复后重新应用当前模型目录并修正 managed 标记。物理数据库备份仍包含平台模型凭证，需要按私有文件保管。
 
 ## 数据保护与备份
 
