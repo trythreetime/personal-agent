@@ -4,9 +4,11 @@
 
 架构与目录职责见 [第一版架构基线](docs/architecture-v1.md)。该文档定义实现范围、模块依赖、执行流程、数据归属、接口协议和验收条件。
 
-已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。网页支持新增、编辑、启停和删除数字人，配置职责、已有模型及技能/MCP 绑定；网页“模型管理”支持提供商连接、共享凭证、多模型接入、连接测试与独立启停，权限策略仍通过服务端配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增、编辑、删除及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。真实模型优先使用 DeepSeek / OpenAI 兼容 Chat Completions，另保留 OpenAI Responses 适配。
+当前完成情况、近期开发顺序和逐轮验收标准见 [开发现状与后续计划](docs/roadmap.md)。下一轮优先补齐模型/提供商删除流程，再做网页权限策略管理；两项当前均未实现。
 
-数字人、MCP 和 Skill 三个目录页统一使用 `apps/web/src/ui/DirectoryPage.vue` 的页头、摘要、搜索/刷新工具栏和底部说明，卡片共用 `DirectoryCard.vue` 的布局与网格样式。默认卡片，可通过共用 `ViewModeSwitch.vue` 切换表格；每页分别记住浏览器中的展示偏好，筛选和业务操作沿用同一数据，MCP 与技能的两种视图复用各自操作组件。浏览器存储不可用时仍可正常切换。
+已实现数字人卡片、按数字人隔离的会话列表、会话详情、纯文字与文档消息、连续追问、实时事件、刷新恢复与停止回复。网页支持新增、编辑、启停和删除数字人，配置职责、具体模型及技能/MCP 绑定；网页“模型管理”支持提供商连接、共享凭证、多模型接入、连接测试与独立启停，权限策略仍通过服务端配置文件管理；网页“Skill 管理”支持技能正文、文本引用资源的新增、编辑、删除及数字人绑定，“MCP 管理”配置服务连接、工具与数字人绑定。界面使用 Ant Design Vue 4.2.6 与官方图标组件，主题统一配置在 `apps/web/src/ui/theme.ts`。运行时已适配 Chat Completions / Responses；具体供应商能力以对应验收记录为准。
+
+数字人、MCP、Skill 和模型提供商四个目录页统一使用 `apps/web/src/ui/DirectoryPage.vue` 的页头、摘要、搜索/刷新工具栏和底部说明，卡片共用 `DirectoryCard.vue` 的布局与网格样式。默认卡片，可通过共用 `ViewModeSwitch.vue` 切换表格；每页分别记住浏览器中的展示偏好，筛选和业务操作沿用同一数据，MCP 与技能的两种视图复用各自操作组件。浏览器存储不可用时仍可正常切换。
 
 ## 本地运行
 
@@ -26,7 +28,7 @@ pnpm dev:demo
 pnpm dev
 ```
 
-没有凭证时仍可打开网页，数字人会显示未配置原因并阻止提交；也可在“模型管理”填写接口和 API Key，保存后立即用于新任务。不要将密钥放入浏览器或数字人指令。
+没有凭证时仍可打开网页，数字人会显示未配置原因并阻止提交；也可在“模型管理”填写接口和 API Key，保存后立即用于新任务。不要将服务端密钥写入前端源码、仓库或数字人指令。
 
 构建并以单服务提供网页和接口：
 
@@ -48,7 +50,7 @@ pnpm test:e2e
 
 测试覆盖真实 SDK 对本地兼容接口的多轮历史、多步工具调用、用量与轮次限制，以及会话归属、任务幂等、工具权限、取消、超时、重启恢复、SSE 补读和旧数据库迁移。供应商未返回用量时保存 null，不用零值代替未知值。真实供应商验收与演示测试分别记录。
 
-当前通过类型检查、生产构建、166 项集成测试和 27 项浏览器验收。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 、[目录视图验收记录](docs/ui-verification.md) 与 [数字人管理验收记录](docs/worker-verification.md)、[配置数据库迁移验收](docs/configuration-database-verification.md)与[恢复出厂设置验收](docs/factory-reset.md)、[单项删除验收](docs/deletion-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
+截至 2026-12-02，功能代码已提交至 `135e2dc`。最近一次完整功能验收通过类型检查、生产构建、15 个文件的 **187 项集成测试**和 **32 项浏览器测试**；模型提供商这一轮使用本地兼容接口及假密钥，未额外调用真实供应商。模型分层、数字人选模、并发与历史衔接修复见 [模型管理验收](docs/model-verification.md)。真实 DeepSeek 已验证 MCP 示例资料查询、文档分析、无附件文字会话的连续追问，以及网页新增 Skill、引用资源更新和 GitHub 项目分析；详见 [Skill 管理验收记录](docs/skill-verification.md)、[MCP 验收记录](docs/mcp-verification.md) 、[目录视图验收记录](docs/ui-verification.md) 与 [数字人管理验收记录](docs/worker-verification.md)、[配置数据库迁移验收](docs/configuration-database-verification.md)与[恢复出厂设置验收](docs/factory-reset.md)、[单项删除验收](docs/deletion-verification.md)。旧版 3 个会话及其任务、上传和消息均已迁移保留。
 
 网页验收会构建并启动独立的本机 3101 端口服务，数据保存在 `data/e2e`，结束后自动关闭；不复用日常开发服务。Markdown 结果只允许文本排版标签，不自动加载远程图片或执行脚本。
 
@@ -75,7 +77,7 @@ pnpm test:e2e
 | `mcp-servers/reference` | 独立 MCP 示例服务与公开资料 |
 | `tests` | 集成与网页闭环验收 |
 
-运行时产生的 `data/` 与 `workspaces/` 不属于源码。API 密钥由服务端环境变量提供。
+运行时产生的 `data/` 与 `workspaces/` 不属于源码。API 密钥由服务端环境或平台受限凭证存储解析，已保存原值不回显。
 
 ## 自定义能力
 
