@@ -7,13 +7,14 @@
 | 表 | 主要字段与约束 |
 | --- | --- |
 | digital_workers | 复用旧表；新增 name、role、description、instructions、modelId、permissionPolicyId、status、builtinToolIds、position、createdAt、updatedAt、managed、deletedAt；模型和策略为外键 |
-| model_configs | 保存模型配置 JSON，0006 新增 managed 区分网页模型目录与历史缓存；模型目录为数字人外键提供对应行 |
+| model_configs | 保存模型配置 JSON；0006 的 managed 区分当前目录与历史缓存，0008 的 deletedAt 标记已取消接入的模型 |
 | model_settings | 独立的模型目录初始化标记及修订号；存在后不重新导入文件种子 |
 | model_credentials | 不可变凭证引用、modelId 外键及内部值，模型参数/快照只保存引用，API 不回显原值 |
-| model_providers | 0007 新增，提供商 ID 与安全连接配置 JSON，密钥仅用引用 |
+| model_providers | 0007 新增，提供商 ID 与安全连接配置 JSON；0008 的 deletedAt 标记已删除连接 |
 | model_provider_models | modelId 主键、providerId 外键与独立模型配置 JSON；保留原数字人绑定 ID，protocol 缺省表示继承 |
 | model_provider_credentials | 不可变引用、providerId 外键与内部密钥值，可在没有子模型时保存；旧 model_credentials 版本继续有效 |
-| permission_policies | 仍从服务端配置维护，不新增网页管理功能 |
+| permission_policies | 保存策略 ID、名称、内置工具及读取开关；0009 的 managed 区分当前策略与历史外键行 |
+| permission_settings | 0009 新增。固定 id=1，保存策略目录初始化标记与修订号 |
 | skill_catalog | 复用旧表；新增 name、description、document、version、position、时间、managed 与 deletedAt；document 保存原始 SKILL.md，version 为正文和资源内容摘要 |
 | skill_resources | skillId + path 联合主键，保存正文和展示顺序 |
 | worker_skills | workerId + skillId 联合主键，两个外键，按技能保存绑定顺序 |
@@ -54,13 +55,15 @@ Core 使用共享管理队列处理各目录的更新。数据库适配器在一
 
 原文件只读取、保留，不再被运行时写入。来源文件存在但损坏时显式报错，未成功导入不会写初始化标记；修正后可重试。空的已初始化配置不会被误判为新部署。
 
-模型目录由 0006_managed_models.sql 新增的独立初始化标记管理：首次使用当前 config/models.yaml（含模型名/地址环境覆盖）导入，随后从 model_configs 的 managed=1 记录恢复；演示模型保持内部配置，不进入网页目录。权限策略仍由 config/permissions.yaml 维护。模型凭证支持环境引用与网页平台保存，演示模式不覆盖持久化的模型选择。
+模型目录由 0006_managed_models.sql 新增的独立初始化标记管理，首次使用 config/models.yaml（含模型名和地址环境覆盖）导入，随后从 model_configs 中的托管记录读取。演示模型保持内部配置。模型凭证支持环境引用与网页平台保存。
 
-0007_model_providers.sql 新增提供商、模型关系及提供商凭证表，不修改既有迁移。启动时为未建立关系的旧模型按完全相同的地址、接口类型及凭证引用分组；保留模型 ID、启停、协议差异与历史凭证。新的权威配置为 model_providers 和 model_provider_models，model_configs 保存运行时编译结果及历史外键；当前无模型删除入口。
+0007_model_providers.sql 新增提供商、模型关系及提供商凭证表。启动时为未建立关系的旧模型按完全相同的地址、接口类型及凭证引用分组，保留模型 ID、启停、协议差异与历史凭证。0008_model_deletion.sql 新增逻辑删除标记。取消接入会将模型的 managed 设为 0 并写入 deletedAt，继续保留 model_configs、model_provider_models 和不可变凭证版本。提供商删除后保留原行和历史模型归属。
 
 提供商及模型写入复用共享管理队列，独立 IMMEDIATE 事务校验模型及当前数字人修订，原子保存共享连接、子模型参数、编译缓存及凭证版本，并提升模型和数字人修订。提供商默认协议只影响继承的子模型，停用只改变有效可用性；子模型保存的启停选择保持原样。提供商密钥轮换产生不可变引用，旧 model_credentials 与新 model_provider_credentials 的版本均供已提交任务使用；任务快照仍保存完整 ModelConfig，清除当前凭证不改历史。平台密钥为本机受限明文，不宣称加密。
 
-模型环境独立于业务备份恢复：恢复和出厂重置保留当前提供商及子模型目录、model_settings、model_credentials 和 model_provider_credentials；历史 model_configs 缓存恢复后重新应用当前模型目录并修正 managed 标记。物理数据库备份仍包含平台模型凭证，需要按私有文件保管。
+模型环境独立于业务备份恢复。当前提供商及子模型目录、删除标记、目录修订与凭证版本都保留；在线恢复只从源备份补入本机缺少的模型缓存行，供历史外键使用。恢复的数字人如仍引用已取消接入的模型，可保留绑定和历史，重新选模后才可发起新任务。物理数据库备份包含平台模型凭证，需要按私有文件保管。
+
+0009_permission_policies.sql 迁移后首次启动从 config/permissions.yaml 导入当前策略，保留原策略 ID 与数字人引用。随后启动直接读取 SQLite。策略写入同一事务复核策略与数字人修订，提交后同时递增两者。删除把自定义策略移出当前目录，原行保留用于历史外键。重置和在线恢复保留本机的策略内容、目录修订与删除状态。
 
 ## 数据保护与备份
 

@@ -22,13 +22,13 @@
 | --- | --- | --- |
 | Web | 数字人新增/编辑/启停/删除与绑定、卡片、双栏会话抽屉、文字与文档消息、连续追问、执行展示、历史、取消、MCP / Skill / 模型管理与系统设置 | 更多供应商适配 |
 | 数字人 | 首次导入、网页新增/编辑/启停/删除、模型与技能/MCP 绑定、配置校验与任务快照 | 岗位模板 |
-| 模型 | 提供商连接与多模型接入、独立参数/启停/协议覆盖、两种协议连接测试、服务端凭证、分组选模与任务快照 | 模型取消接入/提供商删除（下一轮计划）、新增供应商协议适配 |
+| 模型 | 提供商连接与多模型接入、独立参数/启停/协议覆盖、两种协议连接测试、分组选模与任务快照、取消接入与删除提供商 | 新增供应商协议适配 |
 | 工具 | 注册、Schema 校验、授权、受控执行、MCP 只读工具 | 写文件、通用 HTTP、其他 Agent |
 | 技能 | 发现元数据、网页新增/编辑/删除与绑定、文本资源校验、内容版本与任务快照、按需读取正文和引用文件 | 安装包、历史版本回滚 |
 | Runtime | Agent 构建、SDK 执行、流式事件、超时、取消、轮次限制 | 审批恢复、协作、结构化输出策略 |
 | Session | 多轮业务消息持久化、按数字人隔离、有限历史回放 | SDK 专有运行状态保存与恢复 |
 | 任务记录 | 任务、运行、工具调用、事件、结果持久化 | 自动重试、队列与分布式执行 |
-| 权限 | 配置文件策略、工具白名单、任务目录和技能资源只读、凭证保护 | 网页权限策略管理（待开发）、人工审批、隔离沙箱 |
+| 权限 | 网页策略管理、数字人绑定、工具白名单、任务文件和技能资源只读、凭证保护 | 人工审批、隔离沙箱 |
 | 其他 | 明确未来接入位置 | 知识库、长期记忆、压缩、调度、消息渠道、工作流 |
 
 第一版不以多个供应商同时兼容作为交付前提。模型协议适配边界必须落地，实际支持范围按供应商兼容性验证记录声明。
@@ -215,7 +215,10 @@ personal-agent/
 │       │   ├── 0003_managed_configuration.sql
 │       │   ├── 0004_factory_reset.sql
 │       │   ├── 0005_soft_deletion.sql
-│       │   └── 0006_managed_models.sql
+│       │   ├── 0006_managed_models.sql
+│       │   ├── 0007_model_providers.sql
+│       │   ├── 0008_model_deletion.sql
+│       │   └── 0009_permission_policies.sql
 │       ├── src/
 │       │   ├── config/
 │       │   │   ├── load.ts
@@ -374,9 +377,9 @@ Worker 的人格与头像是可选字段，workspace 由服务端根据 workerId
 
 必要约束：外键启用；`agent_runs(taskId, attempt)` 唯一；`run_events(runId, seq)` 唯一；提交幂等键唯一；Upload 首次绑定后不重新分配所属会话。任务列表按创建时间与插入顺序稳定排序并分页。新增迁移按四位编号顺序执行，已应用迁移的 hash 不得改变；迁移事务完成前执行外键完整性校验。
 
-运行时能力绑定使用 worker 配置中的 ID 数组，启动校验引用完整性；持久化配置以 SQLite 关系表为准，读取时装配数组。数字人、技能和 MCP 的文件配置仅是首次导入种子，网页管理后数据库为权威来源；模型由网页管理及独立 SQLite 模型目录维护，文件仅作为首次导入种子；权限策略仍由服务端配置文件维护。任务、文件绑定、消息和运行快照以数据库为准。工具执行函数只存在于代码注册表，不存入数据库。
+运行时能力绑定使用 worker 配置中的 ID 数组，启动校验引用完整性。数字人、技能、MCP、模型和权限策略以 SQLite 持久化目录为准，文件配置用于首次导入。任务、文件绑定、消息和运行快照以数据库为准。工具执行函数保存在代码注册表。
 
-运行快照保存所选数字人、模型非敏感配置、权限和绑定技能的正文及资源快照；正文仍需经工具调用才进入模型上下文。技能内容 hash 作为技能版本，Run 中保存的完整配置是运行版本依据。数字人、技能、MCP 及模型的网页配置更新立即作用于新任务；模型文件仅首次导入，权限策略文件在下次启动导入，活动及排队 Run 使用已固定版本。MCP 工具保存配置和 Schema 的 hash 与非敏感修订号；网页变更立即作用于新任务，活动和排队任务保留原工具与凭证闭包，重启后拒绝不匹配的旧任务调用。密钥解析结果、回调函数和 SDK 实例不进入快照。
+运行快照保存所选数字人、模型非敏感配置、权限和绑定技能的正文及资源。技能正文经授权工具调用进入模型上下文。技能内容 hash 作为版本，Run 保存的完整配置是运行依据。目录更新作用于新任务，活动及排队 Run 使用提交时版本。MCP 工具保存配置和 Schema 的 hash 与非敏感修订号，活动和排队任务保留原工具与凭证闭包，重启后拒绝不匹配的旧任务调用。
 
 ## 七 启动装配与运行生命周期
 
@@ -457,6 +460,8 @@ queued  → running → succeeded
 | `POST /api/model-providers/:id/models/import` | 原子接入所选模型，同一提供商已接入的模型跳过，不修改其参数 |
 | `POST /api/model-providers/:id/models` / `PUT /api/model-providers/:id/models/:modelId` | 手动添加或编辑子模型，校验模型归属和独立参数 |
 | `POST /api/model-providers/:id/models/:modelId/probe` | 以当前有效连接及参数测试指定模型 |
+| `GET /api/model-providers/:id/deletion` / `GET /api/model-providers/:id/models/:modelId/deletion` | 预览当前模型数、关联数字人、已提交任务数量和目录/数字人修订 |
+| `DELETE /api/model-providers/:id` / `DELETE /api/model-providers/:id/models/:modelId` | 按预览修订删除无子模型的提供商或取消接入无绑定模型，分别返回更新后的提供商列表或详情 |
 | `GET /api/models` / `GET /api/models/:id` | 安全模型配置、是否已保存凭证、就绪与绑定计数，不回显密钥或内部凭证引用 |
 | `POST /api/models` / `PUT /api/models/:id` | 按模型修订新增/编辑/启停，保存后立即更新新任务目录 |
 | `POST /api/models/discover` | 根据草稿接口与凭证获取供应商模型 ID；复用已保存凭证，不保存配置、不创建业务记录 |
@@ -468,6 +473,9 @@ queued  → running → succeeded
 | `POST /api/system/factory-reset` | 精确确认文字、原修订和数据计数；备份后恢复内置配置并清空业务数据 |
 | `GET /api/workers` | 全局配置修订及所有数字人的安全摘要，包括状态与是否可发送消息 |
 | `GET /api/worker-options` | 安全模型摘要、工具权限策略、技能和 MCP 选项；不含凭证与连接参数 |
+| `GET /api/permission-policies` / `GET /api/permission-policies/:id` | 策略目录、能力说明所需字段、关联数字人、策略与数字人修订 |
+| `POST /api/permission-policies` / `PUT /api/permission-policies/:id` | 按策略修订新增或更新自定义策略，复制以新 ID 新增 |
+| `DELETE /api/permission-policies/:id` | 按策略与数字人修订删除未绑定的自定义策略，历史快照保留 |
 | `GET /api/workers/:id/config` | 数字人编辑配置、实际绑定与配置修订 |
 | `POST /api/workers` / `PUT /api/workers/:id` | 按 expectedRevision 新增/编辑/启停数字人及技能/MCP 绑定；冲突返回 409 |
 | `GET /api/workers/:workerId` | 安全详情；已删除数字人返回 archived=true 的只读摘要，不含密钥或服务器路径 |
@@ -592,7 +600,7 @@ Core WorkerManagement 负责身份、职责、模型/策略引用、技能和 MC
 
 数字人身份与两个反向绑定索引必须同时提交，因此 ManagementSettings 为 Worker/Skill/MCP 三个管理用例提供共享串行队列及 ManagementStateStore 端口。Infrastructure SqliteManagementSettingsStore 在同一 SQLite 连接上使用 IMMEDIATE 事务保存实体、资源、白名单、绑定和修订号，成功后才同步发布内存注册表。写入失败整体回滚；提交时在事务内比较原修订号，拒绝其他连接的过期写入。各目录仍保留原修订冲突规则和管理 API。配置列表从内存注册表提供，首版仍按单服务实例运行，不将事务保护视为多实例执行调度支持。
 
-0003_managed_configuration.sql 为 digital_workers 和 skill_catalog 增加托管配置字段，新增 skill_resources、worker_skills、mcp_servers、mcp_allowed_tools、worker_mcp_servers、mcp_credentials 和 configuration_state。旧 data 列仅保留为兼容目录缓存，托管配置读取类型明确的新列与关系表，缓存导入和任务创建不覆盖托管字段。旧会话、任务、上传、消息、事件与快照结构不变；旧迁移不修改。模型目录现由网页管理及独立 SQLite 模型目录维护，权限策略仍由服务端文件维护；数据库目录为外键提供对应行。
+0003_managed_configuration.sql 为 digital_workers 和 skill_catalog 增加托管配置字段，新增 skill_resources、worker_skills、mcp_servers、mcp_allowed_tools、worker_mcp_servers、mcp_credentials 和 configuration_state。旧 data 列保留作兼容缓存，托管配置从独立列与关系表读取。模型和权限策略目录以各自的初始化标记管理，为数字人外键提供目标行。
 
 首次配置初始化优先读取 management-settings.json，其次兼容旧 skill-settings.json / mcp-settings.json，再使用 YAML 预设；迁入过程与初始化标记同一事务提交，旧文件只读取并保留。configuration_state 存在后只读数据库，空配置不重新导入预设，损坏不回退。MCP 网页凭证存入独立内部表，保持只写不回显；数据库及其 WAL/SHM 文件设为 0600，不宣称加密。演示运行时覆盖实际执行模型，不覆盖持久化模型选择。停用阻止新任务，已提交任务继续沿用快照，保留历史。详细字段、迁移和备份方式见 [配置数据库与迁移](configuration-storage.md)。
 
@@ -618,6 +626,14 @@ Core ModelManagement 经共享管理队列校验身份、归属、修订及重�
 
 /api/model-providers 是网页写入入口。原 /api/models 读接口继续提供编译后的安全模型目录，旧写接口保留兼容并同步提供商关系；对多模型共享连接，旧单模型写接口拒绝更新，要求从提供商及其子模型入口修改，避免把有效参数误写为原始配置。详情及分轮验收见 [模型管理验收](model-verification.md)。
 
+模型抽屉和提供商卡片、表格共用 DeletionDialog。Core 按预览的目录及数字人修订复核模型归属和绑定，停用的数字人和子模型也计入对应阻塞。0008 在 model_configs 与 model_providers 增加 deletedAt，保留历史关系及两个凭证表中的版本。修改和标记同事务落库后再发布，已归档 ID 不复用。引用归档模型的重置预设或恢复数字人保留原绑定，并提示重新选模；归档模型从选项和新任务目录移除。
+
+### 权限策略管理
+
+“权限策略”使用目录卡片和表格，支持查看、新增、复制、编辑与删除自定义策略。内置 `analyst-readonly` 以只读方式展示，可复制为自定义 ID。数字人编辑器显示策略名称和能力说明。写入只接受三个已注册的内置读取工具，文件与技能资料开关须和工具白名单一致。MCP 权限继续取决于服务白名单、数字人绑定和 Core 授权。
+
+PermissionManagement 在共享管理队列内检查策略和数字人修订、已分配工具及技能要求，SQLite 提交后发布配置。新增工具由用户保存数字人配置后获得，活动及排队任务继续使用原策略快照。0009 新增策略初始化标记和目录修订，逻辑删除保留历史外键与已使用的 ID。本机策略在重置与在线恢复中保留，恢复数字人引用缺失、退役或不兼容策略时拒绝恢复。详见 [权限策略验收](permission-verification.md)。
+
 ### 恢复出厂设置
 
 Web 的系统设置页面展示完整范围，提供“备份后重置”和“直接重置（不备份）”两个按钮，并要求精确输入“恢复出厂设置”。Contracts 定义确认、预览和结果；Core FactoryReset 在共享管理队列内复核修订和数据计数，进入维护状态，拒绝新任务/上传，并阻止存在活动/排队任务或在途输入时重置。先编译并准备内置技能、MCP 连接和候选注册表，不修改当前运行时；文件准备成功后（备份模式另生成数据库副本），SQLite IMMEDIATE 事务再次检查计数与运行状态，再统一清除全部业务数据、恢复内置配置并提升全部修订。发布候选注册表后关闭旧 MCP 连接，清除旧工具版本闭包。预设使用服务启动时加载的 YAML/Skill 来源，服务端环境配置不修改。
@@ -630,12 +646,10 @@ Web BackupRecovery 在系统设置展示备份列表、恢复范围和精确确�
 
 ## 十二 后续扩展接入位置
 
-近期先完成模型/提供商删除，再做网页权限策略管理；范围、绑定保护、持久化和验收标准以 [开发计划](roadmap.md#近期顺序) 为准。以下接入位置不代表功能已经实现。
+扩展优先级见 [开发计划](roadmap.md#近期顺序)。
 
 | 扩展 | 接入边界 | 实现时增加的模块 |
 | --- | --- | --- |
-| 模型目录删除 | Core ModelManagement 的引用、归属与修订检查 | 删除预览契约、逻辑删除迁移、网页确认与历史回归 |
-| 网页权限策略 | Core 授权与策略管理、Infrastructure 持久化 | 策略管理契约、SQLite 迁移、引用校验与网页管理 |
 | 新模型供应商 | Core ModelConfig 与 Runtime 模型适配 | `agent-runtime/models` 下供应商实现与兼容测试 |
 | MCP 扩展 | 已实现 Core 授权与 Runtime Stdio/Streamable HTTP 桥接 | 后续增加 OAuth、常驻连接池与资源能力 |
 | 长期记忆 | ContextBuilder 的可选信息输入 | Core memory 规则和检索接口、Infrastructure 存储适配 |
@@ -663,7 +677,7 @@ Web BackupRecovery 在系统设置展示备份列表、恢复范围和精确确�
 
 ### 验收清单
 
-截至 2026-12-02，已完成代码基线为 135e2dc，最近完整功能验收为类型检查、构建、15 个文件的 187 项集成测试与 32 项浏览器测试通过；详见 [模型管理验收](model-verification.md)。真实 DeepSeek 的文档任务、文字上下文、Skill/MCP 等历史实测分别保留在对应验收记录中；模型提供商新一轮使用本地兼容接口，不以这些历史实测替代新功能供应商验收。
+截至 2026-12-03，网页权限策略管理通过类型检查、生产构建、16 个文件的 195 项集成测试与 34 项浏览器测试。详见 [权限策略验收](permission-verification.md) 与 [模型管理验收](model-verification.md)。
 
 - [x] 网页选择通过配置导入的数字人，展示其身份与能力。
 - [x] 上传 Markdown 或纯文本文档并提交要求，返回唯一任务标识。
@@ -687,8 +701,8 @@ Web BackupRecovery 在系统设置展示备份列表、恢复范围和精确确�
 - [x] 提供商协议继承/覆盖、启停、密钥轮换、活动/排队任务和重启后的快照一致性经过回归。
 - [x] 数字人/技能删除、备份与直接重置、完整备份恢复及模型环境保留经过集成和网页验证。
 - [x] 长名称连接测试、旧表单覆盖、迟到刷新、测试状态失效和执行/归档模型显示已补齐回归。
-- [ ] 模型取消接入和提供商删除：计划中，当前未开放。
-- [ ] 网页权限策略管理：计划中，当前仍由服务端文件维护。
+- [x] 模型取消接入和提供商删除经过绑定冲突、任务快照、事务回滚、重启与旧备份恢复验证。
+- [x] 网页可管理受控权限策略，数字人绑定、已提交任务快照和本机策略恢复经过验证。
 
 测试使用确定性模型验证事件重放、幂等、授权、取消和持久化，不以真实模型输出逐字断言。真实供应商至少完成一次人工或受控端到端验收并记录模型、协议、工具调用结果与限制，不能以模拟测试替代。
 
