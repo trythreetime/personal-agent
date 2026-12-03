@@ -29,7 +29,7 @@ jobs:
       # Keep the lockfile strict and honor the workspace's native build allowlist.
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm test --maxWorkers=4
+      - run: pnpm test --maxWorkers=2
 
   browser-tests:
     name: Browser regression (Chromium)
