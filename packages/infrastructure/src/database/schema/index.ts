@@ -30,6 +30,7 @@ export const models = sqliteTable('model_configs', {
   id: text().primaryKey(),
   data: text({ mode: 'json' }).$type<Catalog['models'][number]>().notNull(),
   managed: integer({ mode: 'boolean' }).notNull().default(false),
+  deletedAt: text(),
 });
 export const modelSettings = sqliteTable('model_settings', {
   id: integer().primaryKey(),
@@ -47,6 +48,7 @@ export const modelProviders = sqliteTable('model_providers', {
   data: text({ mode: 'json' })
     .$type<import('@digital-worker/core').ModelProviderConfig>()
     .notNull(),
+  deletedAt: text(),
 });
 export const modelProviderModels = sqliteTable(
   'model_provider_models',

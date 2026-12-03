@@ -11,6 +11,7 @@ async function expectActionLayout(card: Locator) {
     card.getByRole('button', { name: /^编辑模型 / }),
     card.getByRole('button', { name: /^测试模型 / }),
     card.getByRole('button', { name: /^(停用|启用)模型 / }),
+    card.getByRole('button', { name: /^取消接入模型 / }),
   ];
   await expect
     .poll(async () => {
@@ -219,7 +220,12 @@ test('提供商卡片和表格共享连接配置，子模型协议可覆盖默�
     await page.getByRole('textbox', { name: '搜索提供商', exact: true }).fill(name);
     await switchView(page, '表格');
     const tableRow = page.getByRole('row').filter({ hasText: name });
-    await tableRow.getByRole('button', { name: '编辑提供商 ' + name, exact: true }).click();
+    const editConnection = tableRow.getByRole('button', {
+      name: '编辑提供商 ' + name,
+      exact: true,
+    });
+    await expect(editConnection).toHaveClass(/\bant-btn-link\b/);
+    await editConnection.click();
     const editor = providerEditor(page);
     await expect(editor.getByLabel('提供商 API Key', { exact: true })).toHaveValue('');
     await pickProtocol(page, editor.getByLabel('默认协议', { exact: true }), 'Responses');
@@ -255,6 +261,12 @@ test('提供商卡片和表格共享连接配置，子模型协议可覆盖默�
     await expect(page.getByRole('row').filter({ hasText: name })).toContainText('1 / 2 已启用');
     await switchView(page, '卡片');
     await page.setViewportSize({ width: 390, height: 1000 });
+    const card = page.locator(`[data-provider-id="${provider.id}"]`);
+    for (const action of ['编辑提供商', '删除提供商']) {
+      const button = card.getByRole('button', { name: action + ' ' + name, exact: true });
+      await expect(button).toHaveClass(/\bant-btn-icon-only\b/);
+      await expect(button).toHaveCSS('width', '32px');
+    }
     await expect
       .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       .toBe(true);
@@ -581,4 +593,106 @@ test('连接变更清除旧测试结果，迟到的刷新不能覆盖新保存�
     release?.();
     await server.close();
   }
+});
+
+test('卡片和表格预览提供商删除，抽屉在绑定或确认过期时阻止取消接入', async ({ page }) => {
+  const suffix = crypto.randomUUID().slice(0, 8);
+  const name = '删除验收 ' + suffix;
+  const provider = await createProvider(page, name, 'http://127.0.0.1:1/v1');
+  const base = '/api/model-providers/' + provider.id;
+  const imported = await page.request.post(base + '/models/import', {
+    data: { models: ['removable-model'], expectedRevision: provider.revision },
+  });
+  expect(imported.status()).toBe(200);
+  const modelId = (await imported.json()).models[0].id;
+  const workerId = 'model-deletion-' + suffix;
+  const workerName = '删除阻塞验收 ' + suffix;
+  const template = await (
+    await page.request.get('/api/workers/requirements-analyst/config')
+  ).json();
+  const config = {
+    id: workerId,
+    name: workerName,
+    role: template.role,
+    description: template.description,
+    instructions: template.instructions,
+    permissionPolicyId: template.permissionPolicyId,
+    modelId,
+    skillIds: [],
+    mcpServerIds: [],
+    status: 'disabled',
+    expectedRevision: template.revision,
+  };
+  expect((await page.request.post('/api/workers', { data: config })).status()).toBe(201);
+
+  await page.goto('/models');
+  await page.getByRole('textbox', { name: '搜索提供商', exact: true }).fill(name);
+  const card = page.locator(`[data-provider-id="${provider.id}"]`);
+  const providerDelete = card.getByRole('button', { name: '删除提供商 ' + name });
+  await providerDelete.click();
+  const providerDialog = page.getByRole('dialog', { name: '删除提供商', exact: true });
+  await expect(providerDialog).toContainText('当前接入 1 个模型');
+  await expect(providerDialog.getByRole('button', { name: '确认删除' })).toBeDisabled();
+  await providerDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(card).toBeVisible();
+
+  await card.getByRole('button', { name: '管理模型 ' + name }).click();
+  const drawer = drawerFor(page);
+  const modelDelete = drawer.getByRole('button', { name: '取消接入模型 removable-model' });
+  await modelDelete.click();
+  const dialog = page.getByRole('dialog', { name: '取消接入模型', exact: true });
+  const confirm = dialog.getByRole('button', { name: '确认取消接入', exact: true });
+  await expect(dialog).toContainText(workerName + '（已停用）');
+  await expect(confirm).toBeDisabled();
+  const worker = await (await page.request.get('/api/workers/' + workerId + '/config')).json();
+  expect(
+    (
+      await page.request.put('/api/workers/' + workerId, {
+        data: { ...config, modelId: 'deepseek', expectedRevision: worker.revision },
+      })
+    ).status(),
+  ).toBe(200);
+
+  const refresh = dialog.getByRole('button', { name: '刷新范围', exact: true });
+  await refresh.click();
+  await expect(confirm).toBeEnabled();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(modelDelete).toBeVisible();
+  expect((await (await page.request.get(base)).json()).models[0].id).toBe(modelId);
+
+  await modelDelete.click();
+  await expect(confirm).toBeEnabled();
+  const detail = await (await page.request.get(base)).json();
+  const { effectiveProtocol, ready, workerCount, ...model } = detail.models[0];
+  expect(
+    (
+      await page.request.put(base + '/models/' + modelId, {
+        data: { ...model, enabled: false, expectedRevision: detail.revision },
+      })
+    ).status(),
+  ).toBe(200);
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toContainText('已变化');
+  await expect(confirm).toBeDisabled();
+  await refresh.click();
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  await expect(drawer).toContainText('暂无模型');
+  const options = await (await page.request.get('/api/worker-options')).json();
+  expect(options.models.map((item: { id: string }) => item.id)).not.toContain(modelId);
+  await drawer.locator('.ant-drawer-close').click();
+
+  await switchView(page, '表格');
+  await page
+    .getByRole('row')
+    .filter({ hasText: name })
+    .getByRole('button', { name: '删除提供商 ' + name })
+    .click();
+  await expect(providerDialog).toContainText('当前接入 0 个模型');
+  await providerDialog.getByRole('button', { name: '确认删除' }).click();
+  await expect(providerDialog).toBeHidden();
+  await page.reload();
+  await page.getByRole('textbox', { name: '搜索提供商', exact: true }).fill(name);
+  await expect(page.getByText('暂无匹配的提供商')).toBeVisible();
+  expect((await page.request.get(base)).status()).toBe(404);
 });

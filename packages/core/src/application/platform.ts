@@ -59,7 +59,8 @@ export class AgentPlatform {
       for (const id of policy.allowedToolIds) this.tools.get(id);
     }
     for (const w of this.workers.all()) {
-      this.models.get(w.modelId);
+      if (!deps.catalog.archivedModels?.some((model) => model.id === w.modelId))
+        this.models.get(w.modelId);
       this.policies.get(w.permissionPolicyId);
       for (const id of w.skillIds) this.skills.get(id);
       for (const id of w.toolIds) this.tools.get(id);
@@ -183,14 +184,21 @@ export class AgentPlatform {
       })),
     };
   }
-  applyModels(models: Catalog['models']) {
+  prepareModels(models: Catalog['models'], archivedModels: NonNullable<Catalog['archivedModels']>) {
+    const registry = new Registry(models);
     for (const worker of this.workers.all())
-      if (!models.some((model) => model.id === worker.modelId))
+      if (
+        !registry.has(worker.modelId) &&
+        !archivedModels.some((model) => model.id === worker.modelId)
+      )
         throw new PlatformError('MODEL_IN_USE', '数字人引用的模型不能移除', 409);
-    this.models = new Registry(models);
-    this.deps.catalog = { ...this.deps.catalog, models };
+    return () => {
+      this.models = registry;
+      this.deps.catalog = { ...this.deps.catalog, models, archivedModels };
+    };
   }
   validateWorker(worker: Worker) {
+    this.assertModelAvailable(worker.modelId);
     this.models.get(worker.modelId);
     const policy = this.policies.get(worker.permissionPolicyId);
     for (const id of worker.toolIds) {
@@ -269,13 +277,21 @@ export class AgentPlatform {
     this.tick.unref();
     this.wake();
   }
+  private assertModelAvailable(id: string) {
+    if (this.deps.catalog.archivedModels?.some((model) => model.id === id))
+      throw new PlatformError('MODEL_REMOVED', '数字人绑定的模型已取消接入，请重新选择模型', 409);
+  }
   listWorkers(): WorkerDto[] {
     return this.workers.all().map((w) => {
-      const model = this.models.get(this.deps.executionModelId ?? w.modelId);
+      const archived = this.deps.catalog.archivedModels?.find((model) => model.id === w.modelId);
+      const model = archived ? null : this.models.get(this.deps.executionModelId ?? w.modelId);
+      const displayModel = model ?? archived!;
       const ready =
         w.status === 'active' &&
-        model.enabled &&
-        (model.provider === 'demo' || this.deps.credentials.available(model.apiKeyRef));
+        Boolean(
+          model?.enabled &&
+            (model.provider === 'demo' || this.deps.credentials.available(model.apiKeyRef)),
+        );
       return {
         id: w.id,
         name: w.name,
@@ -287,16 +303,18 @@ export class AgentPlatform {
           return { id: s.id, name: s.name, description: s.description };
         }),
         tools: w.toolIds,
-        modelName: modelDisplayName(model.name, model.model),
-        mode: model.provider === 'demo' ? 'demo' : 'live',
+        modelName: modelDisplayName(displayModel.name, displayModel.model),
+        mode: model?.provider === 'demo' ? 'demo' : 'live',
         ready,
         unavailableReason: ready
           ? null
           : w.status === 'disabled'
             ? '该数字人已停用，仍可查看历史会话'
-            : !model.enabled
-              ? '该数字人绑定的模型已停用'
-              : '请在模型管理中配置凭证，或设置对应的服务端环境变量',
+            : archived
+              ? '该数字人绑定的模型已取消接入，请重新选择模型'
+              : !model?.enabled
+                ? '该数字人绑定的模型已停用'
+                : '请在模型管理中配置凭证，或设置对应的服务端环境变量',
       };
     });
   }
@@ -391,6 +409,7 @@ export class AgentPlatform {
     if (!this.workers.has(input.workerId) && (await this.deps.store.archivedWorker(input.workerId)))
       throw new PlatformError('WORKER_DELETED', '数字人已删除，不能创建新任务', 409);
     const worker = this.workers.get(input.workerId);
+    this.assertModelAvailable(worker.modelId);
     const model = this.models.get(this.deps.executionModelId ?? worker.modelId);
     if (worker.status !== 'active' || !model.enabled)
       throw new PlatformError('WORKER_DISABLED', '数字人或模型已停用', 409);

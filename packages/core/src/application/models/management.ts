@@ -17,6 +17,9 @@ import {
   type ModelListDto,
   type WorkerOptionsDto,
   type ModelDetailDto,
+  modelDeletionRequestSchema,
+  type ModelDeletionRequest,
+  type ModelDeletionPreview,
 } from '@digital-worker/contracts';
 import {
   PlatformError,
@@ -30,6 +33,7 @@ import type {
   ModelCredentials,
   ModelConnectionTester,
   ModelCatalogReader,
+  ModelRemoval,
 } from '../../ports/index.js';
 import type { ManagementSettings } from '../settings.js';
 import type { AgentPlatform } from '../platform.js';
@@ -106,11 +110,18 @@ export class ModelManagement {
         throw new PlatformError('MODEL_ID_IMMUTABLE', '模型不存在或 ID 被修改', 409);
       if (!updateId && index >= 0)
         throw new PlatformError('MODEL_ID_EXISTS', '模型 ID 已存在', 409);
+      if (!updateId) this.assertModelIdNotArchived(input.id);
       if (input.id === 'local-demo' || this.internal.some((model) => model.id === input.id))
         throw new PlatformError('MODEL_ID_RESERVED', '该 ID 由演示运行时保留', 409);
       const model = this.draft(input);
       const binding = this.state.providerModels.find((item) => item.id === input.id);
       const providerId = binding?.providerId ?? input.id;
+      if (!binding && this.state.archivedProviderIds.includes(providerId))
+        throw new PlatformError(
+          'MODEL_PROVIDER_ID_RETIRED',
+          '该提供商 ID 已删除，请使用新的 ID',
+          409,
+        );
       const current = this.state.providers.find((item) => item.id === providerId);
       const shared =
         this.state.providerModels.filter((item) => item.providerId === providerId).length > 1;
@@ -153,18 +164,25 @@ export class ModelManagement {
         409,
       );
   }
-  private async commit(next: ModelSettingsState) {
+  private assertModelIdNotArchived(id: string) {
+    if (this.state.archivedModels.some((model) => model.id === id))
+      throw new PlatformError('MODEL_ID_RETIRED', '该模型 ID 已保留给历史记录，请使用新的 ID', 409);
+  }
+  private async commit(next: ModelSettingsState, removal?: ModelRemoval) {
     next = {
       ...next,
       revision: this.state.revision + 1,
       entries: compileProviderModels(next.providers, next.providerModels),
     };
-    await this.store.save(next, this.state.revision, this.settings.workerRevision());
+    const models = [...next.entries, ...this.internal];
+    const publish = this.platform.prepareModels(models, next.archivedModels);
+    await this.store.save(next, this.state.revision, this.settings.workerRevision(), removal);
     this.state = next;
     this.settings.publishModelChange();
     this.credentials.publish(next.secrets);
-    this.catalog.models = [...next.entries, ...this.internal];
-    this.platform.applyModels(this.catalog.models);
+    this.catalog.models = models;
+    this.catalog.archivedModels = next.archivedModels;
+    publish();
   }
   workerModels(): WorkerOptionsDto['models'] {
     return this.platform.workerOptions().models.map((option) => {
@@ -237,6 +255,12 @@ export class ModelManagement {
         throw new PlatformError('MODEL_PROVIDER_ID_IMMUTABLE', '提供商不存在或 ID 被修改', 409);
       if (!updateId && current)
         throw new PlatformError('MODEL_PROVIDER_ID_EXISTS', '提供商 ID 已存在', 409);
+      if (!updateId && this.state.archivedProviderIds.includes(input.id))
+        throw new PlatformError(
+          'MODEL_PROVIDER_ID_RETIRED',
+          '该提供商 ID 已删除，请使用新的 ID',
+          409,
+        );
       const provider = modelProviderConfigSchema.parse({
         ...input,
         apiKeyRef: this.credentialRef(input, true),
@@ -269,6 +293,7 @@ export class ModelManagement {
         (current || input.id === 'local-demo' || this.internal.some((item) => item.id === input.id))
       )
         throw new PlatformError('MODEL_ID_EXISTS', '模型 ID 已存在或被保留', 409);
+      if (!updateId) this.assertModelIdNotArchived(input.id);
       if (
         this.state.providerModels.some(
           (item) =>
@@ -302,6 +327,7 @@ export class ModelManagement {
           enabled: true,
           maxOutputTokens: 4096,
         }));
+      for (const model of added) this.assertModelIdNotArchived(model.id);
       if (added.length)
         await this.commit({
           ...this.state,
@@ -309,6 +335,67 @@ export class ModelManagement {
         });
       return this.providerDetail(providerId);
     });
+  }
+  private deletionScope({ providerId, modelId }: ModelRemoval) {
+    const provider = this.providerDetail(providerId);
+    const model = modelId ? provider.models.find((item) => item.id === modelId) : undefined;
+    if (modelId && !model) throw new PlatformError('MODEL_NOT_FOUND', '模型不属于当前提供商', 404);
+    const ids = new Set(model ? [model.id] : provider.models.map((child) => child.id));
+    const workerConfig = this.settings.snapshot().workers;
+    return {
+      id: model?.id ?? provider.id,
+      name: model?.name ?? provider.name,
+      revision: provider.revision,
+      workerRevision: workerConfig.revision,
+      modelCount: provider.modelCount,
+      workers: workerConfig.entries
+        .filter((worker) => ids.has(worker.modelId))
+        .map(({ id, name, status }) => ({ id, name, status })),
+    };
+  }
+  async deletionPreview(target: ModelRemoval): Promise<ModelDeletionPreview> {
+    return { ...this.deletionScope(target), ...(await this.store.historyStats(target)) };
+  }
+  removeProviderModel(providerId: string, modelId: string, input: ModelDeletionRequest) {
+    return this.settings.run(async () => {
+      const target = { providerId, modelId };
+      this.assertDeletionRevision(input);
+      if (this.deletionScope(target).workers.length)
+        throw new PlatformError('MODEL_IN_USE', '请先更换仍绑定该模型的数字人的模型', 409);
+      const { id, name, model } = this.state.entries.find((item) => item.id === modelId)!;
+      await this.commit(
+        {
+          ...this.state,
+          providerModels: this.state.providerModels.filter((item) => item.id !== modelId),
+          archivedModels: [...this.state.archivedModels, { id, name, model }],
+        },
+        target,
+      );
+      return this.providerDetail(providerId);
+    });
+  }
+  removeProvider(providerId: string, input: ModelDeletionRequest) {
+    return this.settings.run(async () => {
+      const target = { providerId };
+      this.assertDeletionRevision(input);
+      if (this.deletionScope(target).modelCount)
+        throw new PlatformError('MODEL_PROVIDER_IN_USE', '请先取消接入该提供商下的全部模型', 409);
+      await this.commit(
+        {
+          ...this.state,
+          providers: this.state.providers.filter((item) => item.id !== providerId),
+          archivedProviderIds: [...this.state.archivedProviderIds, providerId],
+        },
+        target,
+      );
+      return this.providers();
+    });
+  }
+  private assertDeletionRevision(input: ModelDeletionRequest) {
+    const { expectedRevision, expectedWorkerRevision } = modelDeletionRequestSchema.parse(input);
+    this.assertRevision(expectedRevision);
+    if (expectedWorkerRevision !== this.settings.workerRevision())
+      throw new PlatformError('MODEL_REVISION_CONFLICT', '数字人配置或绑定已变化，请刷新范围', 409);
   }
   async probeProviderModel(providerId: string, modelId: string) {
     const provider = this.providerDetail(providerId);

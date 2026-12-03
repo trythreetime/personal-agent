@@ -28,7 +28,6 @@ import { SqliteManagementSettingsStore } from './management-settings.js';
 import { SqliteModelSettingsStore } from './model-settings.js';
 
 const restoreTables = [
-  'model_configs',
   'permission_policies',
   'digital_workers',
   'skill_catalog',
@@ -109,6 +108,7 @@ export class SqlitePlatformStore implements PlatformStore {
       .all() as Array<{ type: string; name: string }>;
     const tables = new Set<string>([
       ...restoreTables,
+      'model_configs',
       '_migrations',
       'model_settings',
       'model_credentials',
@@ -205,6 +205,13 @@ export class SqlitePlatformStore implements PlatformStore {
           )
             throw new Error('Backup migration mismatch');
           this.client.pragma('defer_foreign_keys = ON');
+          // Keep local catalog and credential/relationship targets. Import only missing history rows.
+          this.client
+            .prepare(
+              `INSERT INTO model_configs(id,data) SELECT id,data FROM restore_source.model_configs
+               WHERE true ON CONFLICT(id) DO NOTHING`,
+            )
+            .run();
           for (const table of [...restoreTables].reverse())
             this.client.prepare(`DELETE FROM ${table}`).run();
           for (const table of restoreTables) {
@@ -219,7 +226,6 @@ export class SqlitePlatformStore implements PlatformStore {
               )
               .run();
           }
-          this.client.prepare('UPDATE model_configs SET managed=0').run();
           this.client
             .prepare(
               'UPDATE configuration_state SET workersRevision=?,skillsRevision=?,mcpRevision=?,lastResetId=? WHERE id=1',
@@ -228,12 +234,6 @@ export class SqlitePlatformStore implements PlatformStore {
           this.client
             .prepare('UPDATE mcp_servers SET configurationRevision=?')
             .run(next.mcp.revision);
-          for (const model of catalog.models)
-            this.client
-              .prepare(
-                'INSERT INTO model_configs(id,data,managed) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,managed=excluded.managed',
-              )
-              .run(model.id, JSON.stringify(model), model.provider === 'demo' ? 0 : 1);
           for (const policy of catalog.policies)
             this.client
               .prepare(

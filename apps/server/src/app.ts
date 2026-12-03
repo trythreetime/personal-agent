@@ -28,11 +28,14 @@ import {
   modelProviderWriteSchema,
   providerModelWriteSchema,
   providerModelImportSchema,
+  modelDeletionRequestSchema,
 } from '@digital-worker/contracts';
 import { bootstrap, type BootstrapOptions } from './bootstrap/index.js';
 import { streamEvents } from './http/sse/index.js';
 
 const idParams = z.object({ id: z.string().uuid() });
+const providerParams = z.object({ id: modelIdSchema });
+const providerModelParams = providerParams.extend({ modelId: modelIdSchema });
 export async function createApp(options: BootstrapOptions) {
   const services = await bootstrap(options);
   const { platform, store, limits, logger } = services;
@@ -108,7 +111,16 @@ export async function createApp(options: BootstrapOptions) {
   app.get('/api/skills', async () => services.skills.list());
   app.get('/api/model-providers', async () => services.models.providers());
   app.get('/api/model-providers/:id', async (request) =>
-    services.models.providerDetail(z.object({ id: modelIdSchema }).parse(request.params).id),
+    services.models.providerDetail(providerParams.parse(request.params).id),
+  );
+  app.get('/api/model-providers/:id/deletion', async (request) =>
+    services.models.deletionPreview({ providerId: providerParams.parse(request.params).id }),
+  );
+  app.delete('/api/model-providers/:id', async (request) =>
+    services.models.removeProvider(
+      providerParams.parse(request.params).id,
+      modelDeletionRequestSchema.parse(request.body),
+    ),
   );
   app.post('/api/model-providers/discover', async (request) =>
     services.models.discover(modelDiscoverySchema.parse(request.body), true),
@@ -121,12 +133,12 @@ export async function createApp(options: BootstrapOptions) {
   app.put('/api/model-providers/:id', async (request) =>
     services.models.saveProvider(
       modelProviderWriteSchema.parse(request.body),
-      z.object({ id: modelIdSchema }).parse(request.params).id,
+      providerParams.parse(request.params).id,
     ),
   );
   app.post('/api/model-providers/:id/models/import', async (request) =>
     services.models.importProviderModels(
-      z.object({ id: modelIdSchema }).parse(request.params).id,
+      providerParams.parse(request.params).id,
       providerModelImportSchema.parse(request.body),
     ),
   );
@@ -135,15 +147,13 @@ export async function createApp(options: BootstrapOptions) {
       .code(201)
       .send(
         await services.models.saveProviderModel(
-          z.object({ id: modelIdSchema }).parse(request.params).id,
+          providerParams.parse(request.params).id,
           providerModelWriteSchema.parse(request.body),
         ),
       ),
   );
   app.put('/api/model-providers/:id/models/:modelId', async (request) => {
-    const { id, modelId } = z
-      .object({ id: modelIdSchema, modelId: modelIdSchema })
-      .parse(request.params);
+    const { id, modelId } = providerModelParams.parse(request.params);
     return services.models.saveProviderModel(
       id,
       providerModelWriteSchema.parse(request.body),
@@ -151,10 +161,20 @@ export async function createApp(options: BootstrapOptions) {
     );
   });
   app.post('/api/model-providers/:id/models/:modelId/probe', async (request) => {
-    const { id, modelId } = z
-      .object({ id: modelIdSchema, modelId: modelIdSchema })
-      .parse(request.params);
+    const { id, modelId } = providerModelParams.parse(request.params);
     return services.models.probeProviderModel(id, modelId);
+  });
+  app.get('/api/model-providers/:id/models/:modelId/deletion', async (request) => {
+    const { id, modelId } = providerModelParams.parse(request.params);
+    return services.models.deletionPreview({ providerId: id, modelId });
+  });
+  app.delete('/api/model-providers/:id/models/:modelId', async (request) => {
+    const { id, modelId } = providerModelParams.parse(request.params);
+    return services.models.removeProviderModel(
+      id,
+      modelId,
+      modelDeletionRequestSchema.parse(request.body),
+    );
   });
   app.get('/api/models', async () => services.models.list());
   app.get('/api/models/:id', async (request) =>

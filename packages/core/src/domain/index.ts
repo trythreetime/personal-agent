@@ -35,6 +35,7 @@ export const policySchema = z.object({
 });
 export type Worker = z.infer<typeof workerConfigSchema>;
 export type ModelConfig = z.infer<typeof modelConfigSchema>;
+export type ArchivedModel = Pick<ModelConfig, 'id' | 'name' | 'model'>;
 export function modelDisplayName(name: string, model?: string) {
   if (!model || name === model || name.endsWith(' / ' + model)) return name;
   return name ? name + ' / ' + model : model;
@@ -56,6 +57,7 @@ export interface Skill {
 export interface Catalog {
   workers: Worker[];
   models: ModelConfig[];
+  archivedModels?: ArchivedModel[];
   policies: PermissionPolicy[];
   skills: Skill[];
 }

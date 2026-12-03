@@ -2,7 +2,7 @@
 import { Button, Space } from 'ant-design-vue';
 import { ApiOutlined } from '@ant-design/icons-vue';
 defineProps<{ name: string; enabled: boolean; card?: boolean; disabled?: boolean }>();
-defineEmits<{ edit: []; probe: []; toggle: [] }>();
+defineEmits<{ edit: []; probe: []; toggle: []; remove: [] }>();
 </script>
 <template>
   <div :class="card ? 'collection-card-actions' : ''">
@@ -29,6 +29,14 @@ defineEmits<{ edit: []; probe: []; toggle: [] }>();
         :disabled="disabled"
         @click="$emit('toggle')"
         >{{ enabled ? '停用' : '启用' }}</Button
+      ><Button
+        type="text"
+        size="small"
+        danger
+        :aria-label="'取消接入模型 ' + name"
+        :disabled="disabled"
+        @click="$emit('remove')"
+        >取消接入</Button
       ></Space
     >
   </div>

@@ -19,3 +19,18 @@ export interface SkillDeletionPreview {
   workers: Array<{ id: string; name: string }>;
   resourceCount: number;
 }
+
+export const modelDeletionRequestSchema = deleteRequestSchema.extend({
+  expectedWorkerRevision: z.number().int().nonnegative(),
+});
+export type ModelDeletionRequest = z.infer<typeof modelDeletionRequestSchema>;
+export interface ModelDeletionPreview {
+  id: string;
+  name: string;
+  revision: number;
+  workerRevision: number;
+  modelCount: number;
+  workers: Array<{ id: string; name: string; status: 'active' | 'disabled' }>;
+  tasks: number;
+  pendingTasks: number;
+}

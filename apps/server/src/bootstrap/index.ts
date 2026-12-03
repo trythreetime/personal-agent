@@ -123,6 +123,7 @@ export async function bootstrap(options: BootstrapOptions) {
       ...modelState.entries,
       ...catalog.models.filter((model) => model.provider === 'demo'),
     ];
+    catalog.archivedModels = modelState.archivedModels;
     credentials.publish(modelState.secrets);
     state = await settingsStore.load();
     if (!state) {

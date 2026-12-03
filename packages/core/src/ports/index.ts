@@ -201,16 +201,24 @@ export interface ModelSettingsState {
   entries: ModelConfig[];
   providers: ModelProviderConfig[];
   providerModels: ProviderModelConfig[];
+  archivedModels: NonNullable<Catalog['archivedModels']>;
+  archivedProviderIds: string[];
   secrets: Record<
     string,
     { modelId: string; value: string } | { providerId: string; value: string }
   >;
 }
+export interface ModelRemoval {
+  providerId: string;
+  modelId?: string;
+}
 export interface ModelSettingsStore {
+  historyStats(target: ModelRemoval): Promise<{ tasks: number; pendingTasks: number }>;
   save(
     state: ModelSettingsState,
     expectedRevision: number,
     expectedWorkerRevision: number,
+    removal?: ModelRemoval,
   ): Promise<void>;
 }
 export interface ModelCredentials extends CredentialResolver {

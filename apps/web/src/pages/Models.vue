@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
-import { Badge, Button, Empty, Space, Spin, Table, Tag } from 'ant-design-vue';
+import { Badge, Button, Empty, Spin, Table, Tag } from 'ant-design-vue';
 import { CloudServerOutlined, PlusOutlined } from '@ant-design/icons-vue';
 import type {
   ModelProviderListDto,
@@ -12,6 +12,8 @@ import DirectoryPage from '../ui/DirectoryPage.vue';
 import DirectoryCard from '../ui/DirectoryCard.vue';
 import ProviderEditor from '../features/models/ProviderEditor.vue';
 import ProviderModels from '../features/models/ProviderModels.vue';
+import ProviderActions from '../features/models/ProviderActions.vue';
+import ModelDeletion from '../features/models/ModelDeletion.vue';
 const data = ref<ModelProviderListDto>({ revision: 0, items: [] });
 const search = ref(''),
   viewMode = ref<'cards' | 'table'>('cards'),
@@ -20,6 +22,8 @@ const search = ref(''),
 const editorOpen = ref(false),
   editing = ref<ModelProviderDetailDto>(),
   selected = ref<string>();
+const deletion = ref<Pick<ModelProviderDto, 'id' | 'name'>>();
+let loadVersion = 0;
 const filtered = computed(() =>
   data.value.items.filter((item) =>
     (item.name + ' ' + item.baseURL).toLowerCase().includes(search.value.trim().toLowerCase()),
@@ -30,21 +34,35 @@ const columns = [
   { title: '接口地址', dataIndex: 'baseURL', key: 'baseURL' },
   { title: '模型', key: 'models', width: 120 },
   { title: '状态', key: 'status', width: 100 },
-  { title: '操作', key: 'actions', width: 190 },
+  { title: '操作', key: 'actions', width: 210 },
 ];
 function state(item: Pick<ModelProviderDto, 'enabled' | 'ready'>) {
   return !item.enabled ? '已停用' : item.ready ? '可用' : '待配置';
 }
 async function load() {
+  const version = ++loadVersion;
   loading.value = true;
   error.value = '';
   try {
-    data.value = await api<ModelProviderListDto>('/model-providers');
+    const value = await api<ModelProviderListDto>('/model-providers');
+    if (version === loadVersion) applyList(value);
   } catch (e) {
-    error.value = describeError(e);
+    if (version === loadVersion) error.value = describeError(e);
   } finally {
-    loading.value = false;
+    if (version === loadVersion) loading.value = false;
   }
+}
+function applyList(value: ModelProviderListDto) {
+  data.value = value;
+  if (selected.value && !value.items.some((provider) => provider.id === selected.value))
+    selected.value = undefined;
+}
+function removed(value: ModelProviderListDto) {
+  loadVersion++;
+  loading.value = false;
+  error.value = '';
+  deletion.value = undefined;
+  applyList(value);
 }
 async function edit(id?: string) {
   try {
@@ -120,19 +138,15 @@ onMounted(load);
           ><span>{{ item.name }}</span
           ><span>{{ item.workerCount }} 位数字人</span></template
         >
-        <template #actions
-          ><div class="collection-card-actions">
-            <Button
-              type="link"
-              class="collection-card-primary"
-              :aria-label="'管理模型 ' + item.name"
-              @click="selected = item.id"
-              >管理模型</Button
-            ><Button type="text" :aria-label="'编辑提供商 ' + item.name" @click="edit(item.id)"
-              >编辑连接</Button
-            >
-          </div></template
-        >
+        <template #actions>
+          <ProviderActions
+            :name="item.name"
+            card
+            @models="selected = item.id"
+            @edit="edit(item.id)"
+            @remove="deletion = item"
+          />
+        </template>
       </DirectoryCard>
     </div>
     <Table
@@ -158,27 +172,26 @@ onMounted(load);
           :status="record.ready ? 'success' : 'default'"
           :text="state({ enabled: record.enabled, ready: record.ready })"
         />
-        <Space v-else-if="column.key === 'actions'" :size="4"
-          ><Button
-            type="link"
-            size="small"
-            :aria-label="'管理模型 ' + record.name"
-            @click="selected = record.id"
-            >管理模型</Button
-          ><Button
-            type="text"
-            size="small"
-            :aria-label="'编辑提供商 ' + record.name"
-            @click="edit(record.id)"
-            >编辑连接</Button
-          ></Space
-        >
+        <ProviderActions
+          v-else-if="column.key === 'actions'"
+          :name="record.name"
+          @models="selected = record.id"
+          @edit="edit(record.id)"
+          @remove="deletion = { id: record.id, name: record.name }"
+        />
       </template>
     </Table>
     <template #note
       >每个提供商共享接口与凭证，模型参数独立设置。配置更新作用于新任务，历史任务保留快照。</template
     >
   </DirectoryPage>
+  <ModelDeletion
+    v-if="deletion"
+    :provider-id="deletion.id"
+    :name="deletion.name"
+    @close="deletion = undefined"
+    @provider-removed="removed"
+  />
   <ProviderModels
     v-if="selected"
     :provider-id="selected"

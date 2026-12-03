@@ -9,6 +9,7 @@ import type {
   ModelProviderInput,
   ModelProviderDetailDto,
   ProviderModelDto,
+  ModelDeletionPreview,
 } from '../../packages/contracts/src/index.js';
 import { configurationDatabase } from '../fixtures/configuration.js';
 import { modelServer } from '../fixtures/model-server.js';
@@ -102,9 +103,12 @@ async function editModel(s: Setup, value: ProviderModelDto) {
     payload: { ...config, expectedRevision: s.services.models.providers().revision },
   });
 }
-async function bind(s: Setup, modelId: string) {
+async function bind(s: Setup, modelId: string, status: 'active' | 'disabled' = 'active') {
   const { revision, ...worker } = s.services.workers.detail('requirements-analyst');
-  await s.services.workers.save({ ...worker, modelId, expectedRevision: revision }, worker.id);
+  await s.services.workers.save(
+    { ...worker, modelId, status, expectedRevision: revision },
+    worker.id,
+  );
 }
 async function task(s: Setup) {
   const result = await s.services.platform.createTask(
@@ -130,6 +134,18 @@ function rows(s: Setup) {
       ].map((table) => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
     ),
   );
+}
+async function removalPreview(s: Setup, path: string): Promise<ModelDeletionPreview> {
+  const response = await s.services.app.inject('/api/model-providers/' + path + '/deletion');
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json();
+}
+function remove(s: Setup, path: string, preview: ModelDeletionPreview) {
+  return s.services.app.inject({
+    method: 'DELETE',
+    url: '/api/model-providers/' + path,
+    payload: { expectedRevision: preview.revision, expectedWorkerRevision: preview.workerRevision },
+  });
 }
 
 test('提供商先保存共享凭证，批量接入多个模型，默认协议/单独覆盖/启停/绑定和重启保持正确', async () => {
@@ -427,7 +443,9 @@ test('0006 数据库迁移按相同连接合并，保留模型 ID、绑定、协
     db.exec(
       'DROP TABLE model_provider_credentials; DROP TABLE model_provider_models; DROP TABLE model_providers;',
     );
-    db.prepare('DELETE FROM _migrations WHERE id=?').run('0007');
+    db.exec(
+      "ALTER TABLE model_configs DROP COLUMN deletedAt; DELETE FROM _migrations WHERE id IN ('0007','0008');",
+    );
   });
   await s.restart();
   const provider = s.services.models.providerDetail('deepseek');
@@ -661,4 +679,291 @@ test('新执行事件与已删除数字人详情显示具体模型，提供商�
   expect(archived.statusCode).toBe(200);
   expect(archived.json().modelName).toContain(original.model);
   expect(archived.json().archived).toBe(true);
+});
+
+test('取消接入校验归属及数字人修订，启用和停用的数字人都保护原绑定', async () => {
+  const s = await setup();
+  await save(s);
+  await importModels(s, 'provider-one', ['model-a']);
+  const model = s.services.models.providerDetail('provider-one').models[0]!;
+  const path = 'provider-one/models/' + model.id;
+  const before = rows(s);
+  const preview = await removalPreview(s, path);
+  expect(preview).toMatchObject({ workers: [], modelCount: 1, tasks: 0, pendingTasks: 0 });
+  expect(rows(s)).toEqual(before);
+  expect(
+    (await s.services.app.inject('/api/model-providers/deepseek/models/' + model.id + '/deletion'))
+      .statusCode,
+  ).toBe(404);
+  expect((await remove(s, 'deepseek/models/' + model.id, preview)).statusCode).toBe(404);
+
+  for (const status of ['active', 'disabled'] as const) {
+    await bind(s, model.id, status);
+    const bound = await removalPreview(s, path);
+    expect(bound.workers).toMatchObject([{ id: 'requirements-analyst', status }]);
+    const current = rows(s);
+    const result = await remove(s, path, bound);
+    expect(result.statusCode).toBe(409);
+    expect(result.json().code).toBe('MODEL_IN_USE');
+    expect(rows(s)).toEqual(current);
+  }
+  await editModel(s, { ...model, enabled: false });
+  const providerPreview = await removalPreview(s, 'provider-one');
+  expect(providerPreview).toMatchObject({ modelCount: 1, workers: [{ status: 'disabled' }] });
+  expect((await remove(s, 'provider-one', providerPreview)).json().code).toBe(
+    'MODEL_PROVIDER_IN_USE',
+  );
+  const stale = await removalPreview(s, path);
+  await bind(s, 'deepseek');
+  expect((await remove(s, path, stale)).json().code).toBe('MODEL_REVISION_CONFLICT');
+  expect((await remove(s, path, await removalPreview(s, path))).statusCode).toBe(200);
+  expect(s.services.models.list().items.map((item) => item.id)).not.toContain(model.id);
+  expect(s.services.workers.options().models.map((item) => item.id)).not.toContain(model.id);
+  expect(
+    (
+      await s.services.app.inject({
+        method: 'POST',
+        url: '/api/model-providers/' + path + '/probe',
+      })
+    ).statusCode,
+  ).toBe(404);
+});
+
+test('取消接入和删除提供商后，活动和排队任务仍使用提交时模型及密钥', async () => {
+  let enter!: () => void, release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const server = await modelServer({
+    async beforeReply(_body, index) {
+      if (index === 1) {
+        enter();
+        await gate;
+      }
+    },
+  });
+  cleanup.push(server.close);
+  const s = await setup({ runtime: undefined });
+  await save(s, input({ baseURL: server.url }));
+  await importModels(s, 'provider-one', ['fixture-model']);
+  const model = s.services.models.providerDetail('provider-one').models[0]!;
+  const path = 'provider-one/models/' + model.id;
+  await editModel(s, { ...model, maxOutputTokens: 3000 });
+  await bind(s, model.id);
+  const active = await s.services.platform.createTask(
+    { workerId: 'requirements-analyst', input: 'active' },
+    crypto.randomUUID(),
+  );
+  try {
+    await started;
+    const queued = await s.services.platform.createTask(
+      { workerId: 'requirements-analyst', input: 'queued' },
+      crypto.randomUUID(),
+    );
+    const queuedRun = (await s.services.platform.task(queued.id)).run;
+    const snapshot = (await s.services.store.getRun(queuedRun.id))!.snapshot;
+    await bind(s, 'deepseek');
+    const preview = await removalPreview(s, path);
+    expect(preview).toMatchObject({ workers: [], tasks: 2, pendingTasks: 2 });
+    expect(JSON.stringify(preview)).not.toMatch(/provider-fixture-key|MODEL_WEB_/);
+    expect((await remove(s, path, preview)).statusCode).toBe(200);
+    const provider = await removalPreview(s, 'provider-one');
+    expect(provider).toMatchObject({ modelCount: 0, tasks: 2, pendingTasks: 2 });
+    expect((await remove(s, 'provider-one', provider)).statusCode).toBe(200);
+    release();
+    await expect
+      .poll(async () => (await s.services.platform.task(active.id)).run.status)
+      .toBe('succeeded');
+    await expect
+      .poll(async () => (await s.services.platform.task(queued.id)).run.status)
+      .toBe('succeeded');
+    expect(
+      server.requests.map(({ authorization, body }) => [
+        authorization,
+        body.model,
+        body.max_tokens,
+      ]),
+    ).toEqual(
+      Array.from({ length: 2 }, () => ['Bearer provider-fixture-key-1', 'fixture-model', 3000]),
+    );
+    await s.restart();
+    expect((await s.services.store.getRun(queuedRun.id))!.snapshot).toEqual(snapshot);
+    expect((await s.services.platform.task(queued.id)).run.output).toBe('OK');
+    expect((await s.services.app.inject('/api/model-providers/provider-one')).statusCode).toBe(404);
+    expect((await save(s)).json().code).toBe('MODEL_PROVIDER_ID_RETIRED');
+  } finally {
+    release();
+  }
+});
+
+test('删除事务失败不发布目录，并发确认只提交一次，同名模型接入使用新 ID', async () => {
+  const s = await setup();
+  await save(s);
+  await importModels(s, 'provider-one', ['model-a']);
+  const removed = s.services.models.providerDetail('provider-one').models[0]!;
+  const path = 'provider-one/models/' + removed.id;
+  const preview = await removalPreview(s, path);
+  const before = rows(s);
+  configurationDatabase(s.dir, (db) =>
+    db.exec(
+      "CREATE TRIGGER fail_model_removal BEFORE UPDATE ON model_settings BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;",
+    ),
+  );
+  try {
+    const result = await remove(s, path, preview);
+    expect(result.statusCode).toBe(500);
+    expect(result.json().code).toBe('MODEL_SETTINGS_SAVE_FAILED');
+    expect(rows(s)).toEqual(before);
+    expect(s.services.models.detail(removed.id).revision).toBe(preview.revision);
+    expect(s.services.workers.options().models.map((item) => item.id)).toContain(removed.id);
+  } finally {
+    configurationDatabase(s.dir, (db) => db.exec('DROP TRIGGER fail_model_removal'));
+  }
+  const confirmations = await Promise.all([remove(s, path, preview), remove(s, path, preview)]);
+  expect(confirmations.map((result) => result.statusCode).sort()).toEqual([200, 409]);
+  await s.restart();
+  expect((await s.services.app.inject('/api/models/' + removed.id)).statusCode).toBe(404);
+  const { ready, workerCount, effectiveProtocol, ...config } = removed;
+  const reused = await s.services.app.inject({
+    method: 'POST',
+    url: '/api/model-providers/provider-one/models',
+    payload: { ...config, expectedRevision: s.services.models.providers().revision },
+  });
+  expect(reused.json().code).toBe('MODEL_ID_RETIRED');
+  const legacy = await s.services.app.inject({
+    method: 'POST',
+    url: '/api/models',
+    payload: {
+      id: removed.id,
+      name: removed.name,
+      model: removed.model,
+      provider: 'openai-compatible',
+      protocol: 'chat_completions',
+      baseURL: 'http://127.0.0.1:1/v1',
+      enabled: true,
+      maxOutputTokens: 4096,
+      credentialMode: 'managed',
+      expectedRevision: s.services.models.providers().revision,
+    },
+  });
+  expect(legacy.json().code).toBe('MODEL_ID_RETIRED');
+  const reconnected = await importModels(s, 'provider-one', ['model-a']);
+  expect(reconnected.statusCode).toBe(200);
+  expect(reconnected.json().models[0]).toMatchObject({ model: 'model-a', workerCount: 0 });
+  expect(reconnected.json().models[0].id).not.toBe(removed.id);
+});
+
+test('重置和恢复 0007 备份保留已移除的模型环境和凭证外键，旧绑定要求重新选模', async () => {
+  const s = await setup();
+  const attachment = await s.services.platform.upload('历史.md', Buffer.from('保留旧附件'));
+  const old = await s.services.platform.createTask(
+    { workerId: 'requirements-analyst', input: '旧任务', uploadId: attachment.id },
+    crypto.randomUUID(),
+  );
+  await expect
+    .poll(async () => (await s.services.platform.task(old.id)).run.status)
+    .toBe('succeeded');
+  const finished = await s.services.platform.task(old.id);
+  const events = await s.services.store.events(finished.run.id, 0, 1000);
+  async function reset(mode: 'backup' | 'direct') {
+    const p = await s.services.factoryReset.preview();
+    const { sessions, tasks, uploads } = p.current;
+    const result = await s.services.app.inject({
+      method: 'POST',
+      url: '/api/system/factory-reset',
+      payload: {
+        mode,
+        confirmation: '恢复出厂设置',
+        expectedRevisions: p.revisions,
+        expectedStatistics: { sessions, tasks, uploads },
+      },
+    });
+    expect(result.statusCode, result.body).toBe(200);
+    return result.json().backupId;
+  }
+  const backupId = await reset('backup');
+  const backupDir = join(s.dir, 'backups', backupId);
+  configurationDatabase(backupDir, (db) =>
+    db.exec(
+      "ALTER TABLE model_configs DROP COLUMN deletedAt; ALTER TABLE model_providers DROP COLUMN deletedAt; DELETE FROM _migrations WHERE id='0008';",
+    ),
+  );
+  const late = await s.services.app.inject({
+    method: 'POST',
+    url: '/api/models',
+    payload: {
+      id: 'post-backup',
+      name: '备份后模型',
+      model: 'post-backup',
+      provider: 'openai-compatible',
+      protocol: 'chat_completions',
+      baseURL: 'http://127.0.0.1:1/v1',
+      enabled: true,
+      maxOutputTokens: 4096,
+      credentialMode: 'managed',
+      apiKey: 'legacy-fixture-key',
+      expectedRevision: s.services.models.providers().revision,
+    },
+  });
+  expect(late.statusCode, late.body).toBe(201);
+  await bind(s, 'openai');
+  for (const id of ['deepseek', 'post-backup']) {
+    const path = id + '/models/' + id;
+    expect((await remove(s, path, await removalPreview(s, path))).statusCode).toBe(200);
+    expect((await remove(s, id, await removalPreview(s, id))).statusCode).toBe(200);
+  }
+  const currentModels = s.services.models.providers();
+  const expectedModels = {
+    ...currentModels,
+    items: currentModels.items.map((provider) => ({ ...provider, workerCount: 0 })),
+  };
+  await reset('direct');
+  expect(s.services.models.providers()).toEqual(expectedModels);
+  expect(await s.services.platform.worker('requirements-analyst')).toMatchObject({
+    ready: false,
+    unavailableReason: expect.stringContaining('已取消接入'),
+  });
+  const p = await s.services.backupRestore.preview(backupId);
+  const result = await s.services.app.inject({
+    method: 'POST',
+    url: '/api/system/restore-backup',
+    payload: {
+      backupId,
+      backupVersion: p.backupVersion,
+      confirmation: '恢复备份',
+      expectedRevisions: p.revisions,
+      expectedStatistics: {
+        sessions: p.current.sessions,
+        tasks: p.current.tasks,
+        uploads: p.current.uploads,
+      },
+    },
+  });
+  expect(result.statusCode, result.body).toBe(200);
+  await s.restart();
+  expect(s.services.models.providers()).toEqual(expectedModels);
+  expect(s.services.workers.detail('requirements-analyst').modelId).toBe('deepseek');
+  await expect(
+    s.services.platform.createTask(
+      { workerId: 'requirements-analyst', input: '不能使用旧模型' },
+      crypto.randomUUID(),
+    ),
+  ).rejects.toMatchObject({ code: 'MODEL_REMOVED' });
+  expect(await s.services.platform.task(old.id)).toEqual(finished);
+  expect(await s.services.store.events(finished.run.id, 0, 1000)).toEqual(events);
+  expect(await s.services.store.getUpload(attachment.id)).toMatchObject({ name: '历史.md' });
+  configurationDatabase(s.dir, (db) => {
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    expect(
+      db.prepare('SELECT id FROM model_configs WHERE deletedAt IS NOT NULL ORDER BY id').all(),
+    ).toEqual([{ id: 'deepseek' }, { id: 'post-backup' }]);
+    expect(db.prepare('SELECT modelId FROM model_credentials').all()).toEqual([
+      { modelId: 'post-backup' },
+    ]);
+  });
+  await bind(s, 'openai');
+  expect(s.services.workers.detail('requirements-analyst').modelId).toBe('openai');
 });

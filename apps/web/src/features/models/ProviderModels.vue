@@ -28,6 +28,7 @@ import {
 } from '@digital-worker/contracts';
 import { api, describeError } from '../../lib/api';
 import ModelActions from './ModelActions.vue';
+import ModelDeletion from './ModelDeletion.vue';
 const props = defineProps<{ providerId: string; revision: number }>();
 const emit = defineEmits<{ close: []; changed: []; edit: [] }>();
 const data = ref<ModelProviderDetailDto>(),
@@ -41,6 +42,7 @@ const editorOpen = ref(false),
   editingId = ref<string>(),
   form = ref<ProviderModelConfig>();
 const modelError = ref('');
+const deletion = ref<ProviderModelDto>();
 const editingRevision = ref(0);
 const importing = ref(false),
   fetching = ref(false),
@@ -81,6 +83,11 @@ function applyDetail(value: ModelProviderDetailDto) {
   data.value = value;
   loading.value = false;
   clearTestResults();
+}
+function removed(value: ModelProviderDetailDto) {
+  deletion.value = undefined;
+  applyDetail(value);
+  emit('changed');
 }
 async function load() {
   const version = ++loadVersion;
@@ -262,9 +269,9 @@ async function probe(model: ProviderModelDto) {
     :title="data ? data.name + ' · 模型' : '提供商模型'"
     width="min(860px, 100vw)"
     root-class-name="provider-models"
-    :mask-closable="!saving && !testing"
-    :closable="!saving && !testing"
-    :keyboard="!saving && !testing"
+    :mask-closable="!saving && !testing && !deletion"
+    :closable="!saving && !testing && !deletion"
+    :keyboard="!saving && !testing && !deletion"
     @close="emit('close')"
   >
     <Alert v-if="error" :message="error" type="error" show-icon class="page-alert" />
@@ -348,11 +355,20 @@ async function probe(model: ProviderModelDto) {
           @edit="editModel(model)"
           @toggle="toggle(model)"
           @probe="probe(model)"
+          @remove="deletion = model"
         />
         <p v-if="statuses[model.id]" role="status" class="model-result">{{ statuses[model.id] }}</p>
       </div>
     </template>
   </Drawer>
+  <ModelDeletion
+    v-if="deletion"
+    :provider-id="providerId"
+    :model-id="deletion.id"
+    :name="deletion.name"
+    @close="deletion = undefined"
+    @model-removed="removed"
+  />
   <Modal
     :open="importing"
     title="接入提供商模型"

@@ -7,6 +7,7 @@ defineProps<{
   identifier: string;
   loading: boolean;
   error: string;
+  confirmLabel?: string;
 }>();
 defineEmits<{ confirm: []; cancel: []; refresh: [] }>();
 </script>
@@ -32,14 +33,14 @@ defineEmits<{ confirm: []; cancel: []; refresh: [] }>();
     <div class="deletion-actions">
       <Button type="text" :disabled="loading" @click="$emit('refresh')">刷新范围</Button
       ><Space
-        ><Button :disabled="loading" @click="$emit('cancel')">取消</Button
+        ><Button aria-label="取消" :disabled="loading" @click="$emit('cancel')">取消</Button
         ><Button
           type="primary"
           danger
           :loading="loading"
-          :disabled="Boolean(error)"
+          :disabled="loading || Boolean(error)"
           @click="$emit('confirm')"
-          >确认删除</Button
+          >{{ confirmLabel ?? '确认删除' }}</Button
         ></Space
       >
     </div>

@@ -50,6 +50,10 @@ const toolNames: Record<string, string> = {
 const selectedPolicy = computed(() =>
   options.value?.policies.find((item) => item.id === form.permissionPolicyId),
 );
+const removedModel = computed(
+  () =>
+    form.modelId && options.value && !options.value.models.some((item) => item.id === form.modelId),
+);
 const modelOptions = computed(() => {
   type Choice = {
     value: string;
@@ -240,7 +244,13 @@ onMounted(load);
             </div>
           </template>
         </Select>
-        <p class="worker-editor-hint">
+        <Alert
+          v-if="removedModel"
+          type="warning"
+          show-icon
+          message="原模型已取消接入，请选择其他模型后保存。"
+        />
+        <p v-else class="worker-editor-hint">
           按提供商选择具体模型；停用或未配置凭证的模型无法执行新任务。
         </p>
       </FormItem>
