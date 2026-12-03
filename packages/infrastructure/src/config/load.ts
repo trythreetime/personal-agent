@@ -38,7 +38,11 @@ async function resources(root: string, relative = ''): Promise<Record<string, st
   }
   return files;
 }
-export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = process.env) {
+export async function loadConfiguration(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+  savedPolicies?: Catalog['policies'],
+) {
   const limits = settingsSchema.parse(await yaml(resolve(root, 'config/platform.yaml')));
   const models = z.array(modelConfigSchema).parse(await yaml(resolve(root, 'config/models.yaml')));
   for (const m of models) {
@@ -49,9 +53,9 @@ export async function loadConfiguration(root: string, env: NodeJS.ProcessEnv = p
     if (m.id === 'openai') m.model = env.OPENAI_MODEL?.trim() || m.model;
     modelConfigSchema.parse(m);
   }
-  const policies = z
-    .array(policySchema)
-    .parse(await yaml(resolve(root, 'config/permissions.yaml')));
+  const policies =
+    savedPolicies ??
+    z.array(policySchema).parse(await yaml(resolve(root, 'config/permissions.yaml')));
   const workerRoot = resolve(root, 'resources/workers');
   const workers = [];
   for (const name of (await readdir(workerRoot)).filter((n) => /\.ya?ml$/.test(n)).sort())

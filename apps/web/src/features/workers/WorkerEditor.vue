@@ -16,6 +16,7 @@ import {
 } from 'ant-design-vue';
 import {
   workerWriteSchema,
+  policyTools,
   type WorkerWrite,
   type WorkerConfigDto,
   type WorkerOptionsDto,
@@ -42,13 +43,11 @@ const form = reactive<WorkerWrite>({
   mcpServerIds: [],
   expectedRevision: 0,
 });
-const toolNames: Record<string, string> = {
-  load_skill: '加载技能',
-  read_skill_resource: '读取技能资料',
-  read_file: '读取会话文档',
-};
 const selectedPolicy = computed(() =>
   options.value?.policies.find((item) => item.id === form.permissionPolicyId),
+);
+const grantedTools = computed(() =>
+  policyTools.filter((tool) => selectedPolicy.value?.toolIds.includes(tool.id)),
 );
 const removedModel = computed(
   () =>
@@ -258,14 +257,13 @@ onMounted(load);
         ><Select
           id="worker-policy"
           v-model:value="form.permissionPolicyId"
-          :options="options.policies.map((item) => ({ value: item.id, label: item.id }))"
+          :options="options.policies.map((item) => ({ value: item.id, label: item.name }))"
         />
-        <p class="worker-editor-hint">
-          内置能力：{{
-            selectedPolicy?.toolIds.map((id) => toolNames[id] ?? id).join('、') || '无'
-          }}
-        </p></FormItem
-      >
+        <div v-if="selectedPolicy" class="worker-editor-hint" aria-label="策略权限说明">
+          <div v-for="tool in grantedTools" :key="tool.id">{{ tool.description }}</div>
+          <div v-if="!grantedTools.length">保存后该数字人没有内置读取工具。</div>
+        </div>
+      </FormItem>
       <FormItem label="技能" html-for="worker-skills"
         ><Select
           id="worker-skills"

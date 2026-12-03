@@ -9,6 +9,8 @@ import {
   FactoryReset,
   BackupRestore,
   ModelManagement,
+  PermissionManagement,
+  initialPermissionPolicies,
   managedMcpTokenRef,
   type AgentRuntime,
   type CredentialResolver,
@@ -49,8 +51,20 @@ export async function bootstrap(options: BootstrapOptions) {
   const env = options.env ?? process.env;
   const dataDir = options.dataDir ?? resolve(root, 'data');
   await mkdir(dataDir, { recursive: true });
-  const loaded = await loadConfiguration(root, env);
+  const store = new SqlitePlatformStore(resolve(dataDir, 'platform.sqlite'));
+  const permissionStore = store.permissionSettings();
+  let loaded, permissionState;
+  try {
+    const existing = permissionStore.load();
+    loaded = await loadConfiguration(root, env, existing?.entries);
+    permissionState =
+      existing ?? permissionStore.initialize(initialPermissionPolicies(loaded.catalog.policies));
+  } catch (error) {
+    store.close();
+    throw error;
+  }
   const { catalog } = loaded;
+  catalog.policies = permissionState.entries;
   const limits = { ...loaded.limits, ...options.limits };
   const uploadRoot = resolve(dataDir, 'uploads');
   const workspaceRoot = options.dataDir
@@ -100,7 +114,6 @@ export async function bootstrap(options: BootstrapOptions) {
       }
     },
   };
-  const store = new SqlitePlatformStore(resolve(dataDir, 'platform.sqlite'));
   const settingsStore = store.managementSettings(catalog);
   const resetBackup = new LocalFactoryResetBackup(
     dataDir,
@@ -188,6 +201,14 @@ export async function bootstrap(options: BootstrapOptions) {
   const workers = new WorkerManagement(settings, platform, skills, mcp, () =>
     models.workerModels(),
   );
+  const permissions = new PermissionManagement(
+    permissionStore,
+    settings,
+    platform,
+    skills,
+    permissionState,
+    catalog,
+  );
   const factoryReset = new FactoryReset(
     settings,
     platform,
@@ -221,6 +242,7 @@ export async function bootstrap(options: BootstrapOptions) {
       mcp,
       skills,
       workers,
+      permissions,
       models,
       factoryReset,
       backupRestore,
@@ -230,6 +252,7 @@ export async function bootstrap(options: BootstrapOptions) {
     await models.close();
     await backupRestore.close();
     await workers.close();
+    await permissions.close();
     await skills.close();
     await mcp.close();
     store.close();

@@ -1,0 +1,2 @@
+ALTER TABLE permission_policies ADD COLUMN managed INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE permission_settings (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);

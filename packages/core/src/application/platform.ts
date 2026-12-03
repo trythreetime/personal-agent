@@ -7,6 +7,8 @@ import {
 import {
   PlatformError,
   modelDisplayName,
+  policyAllowsTool,
+  skillReadToolIds,
   Registry,
   type Catalog,
   type ToolDefinition,
@@ -110,6 +112,22 @@ export class AgentPlatform {
     skills: Array<{ skill: Skill; workerIds: string[] }>,
     mcp: Array<{ serverId: string; workerIds: string[]; tools: ToolDefinition[] }>,
   ) {
+    const policies = new Registry(catalog.policies);
+    for (const worker of catalog.workers) {
+      if (
+        !policies.has(worker.permissionPolicyId) ||
+        worker.toolIds.some(
+          (id) =>
+            !id.startsWith('mcp_') &&
+            !policyAllowsTool(policies.get(worker.permissionPolicyId), id),
+        )
+      )
+        throw new PlatformError(
+          'POLICY_WORKSPACE_INCOMPATIBLE',
+          `数字人「${worker.name}」的工具权限与本机权限策略不兼容`,
+          409,
+        );
+    }
     const candidate = new AgentPlatform({
       ...this.deps,
       catalog,
@@ -139,15 +157,9 @@ export class AgentPlatform {
           throw new PlatformError('SKILL_WORKER_NOT_FOUND', '绑定的数字人不存在');
         const worker = workers.get(id);
         const policy = this.policies.get(worker.permissionPolicyId);
-        const required = [
-          'load_skill',
-          ...(Object.keys(entry.skill.resources).length ? ['read_skill_resource'] : []),
-        ];
+        const required = skillReadToolIds(Object.keys(entry.skill.resources).length > 0);
         if (
-          required.some(
-            (tool) => !worker.toolIds.includes(tool) || !policy.allowedToolIds.includes(tool),
-          ) ||
-          (required.includes('read_skill_resource') && !policy.readSkillResources)
+          required.some((tool) => !worker.toolIds.includes(tool) || !policyAllowsTool(policy, tool))
         )
           throw new PlatformError(
             'SKILL_TOOLS_NOT_AUTHORIZED',
@@ -178,7 +190,10 @@ export class AgentPlatform {
       })),
       policies: this.policies.all().map((policy) => ({
         id: policy.id,
-        toolIds: policy.allowedToolIds.filter((id) => !id.startsWith('mcp_')),
+        name: policy.name ?? policy.id,
+        toolIds: policy.allowedToolIds.filter(
+          (id) => !id.startsWith('mcp_') && policyAllowsTool(policy, id),
+        ),
         readTaskFile: policy.readTaskFile,
         readSkillResources: policy.readSkillResources,
       })),
@@ -203,7 +218,7 @@ export class AgentPlatform {
     const policy = this.policies.get(worker.permissionPolicyId);
     for (const id of worker.toolIds) {
       const tool = this.tools.get(id);
-      if (tool.source || !policy.allowedToolIds.includes(id))
+      if (tool.source || !policyAllowsTool(policy, id))
         throw new PlatformError('WORKER_TOOLS_NOT_AUTHORIZED', '数字人工具超出授权范围', 403);
     }
   }
@@ -248,7 +263,19 @@ export class AgentPlatform {
         ],
       };
     });
-    const policies = this.deps.catalog.policies.map((policy) => ({
+    const policies = this.withMcpToolIds(this.deps.catalog.policies, workers);
+    const tools = [...this.deps.tools.filter((tool) => !tool.source), ...mcpTools];
+    const workerRegistry = new Registry(workers);
+    const policyRegistry = new Registry(policies);
+    const toolRegistry = new Registry(tools);
+    this.rememberTools(mcpTools);
+    this.workers = workerRegistry;
+    this.policies = policyRegistry;
+    this.tools = toolRegistry;
+    this.deps.catalog = { ...this.deps.catalog, workers, policies };
+  }
+  private withMcpToolIds(policies: Catalog['policies'], workers: Worker[]) {
+    return policies.map((policy) => ({
       ...policy,
       allowedToolIds: [
         ...new Set([
@@ -259,15 +286,18 @@ export class AgentPlatform {
         ]),
       ],
     }));
-    const tools = [...this.deps.tools.filter((tool) => !tool.source), ...mcpTools];
-    const workerRegistry = new Registry(workers);
-    const policyRegistry = new Registry(policies);
-    const toolRegistry = new Registry(tools);
-    this.rememberTools(mcpTools);
-    this.workers = workerRegistry;
-    this.policies = policyRegistry;
-    this.tools = toolRegistry;
-    this.deps.catalog = { ...this.deps.catalog, workers, policies };
+  }
+  preparePolicies(entries: Catalog['policies']) {
+    for (const entry of entries)
+      for (const id of entry.allowedToolIds)
+        if (this.tools.get(id).source)
+          throw new PlatformError('POLICY_TOOL_UNSUPPORTED', '策略只管理内置工具');
+    const policies = this.withMcpToolIds(entries, this.workers.all());
+    const registry = new Registry(policies);
+    return () => {
+      this.policies = registry;
+      this.deps.catalog = { ...this.deps.catalog, policies };
+    };
   }
   async start() {
     await this.deps.store.importCatalog(this.deps.catalog);
@@ -499,7 +529,7 @@ export class AgentPlatform {
           .filter(
             (t) =>
               t.enabled &&
-              run.snapshot.policy.allowedToolIds.includes(t.id) &&
+              policyAllowsTool(run.snapshot.policy, t.id) &&
               (t.id !== 'read_file' || task.upload),
           );
         const tools = authorizedTools(

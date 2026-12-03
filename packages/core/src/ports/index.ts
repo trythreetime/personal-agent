@@ -14,6 +14,7 @@ import type {
   BackupSummary,
   BackupRestoreRequest,
   WorkerDto,
+  ManagedPermissionPolicy,
 } from '@digital-worker/contracts';
 import type {
   Catalog,
@@ -93,6 +94,19 @@ export interface ConfigurationRevisions {
 }
 export interface ManagementQueue {
   run<T>(action: () => Promise<T>): Promise<T>;
+}
+export interface PermissionSettingsState {
+  revision: number;
+  entries: ManagedPermissionPolicy[];
+}
+export interface PermissionSettingsStore {
+  isRetired(id: string): Promise<boolean>;
+  save(
+    state: PermissionSettingsState,
+    expectedRevision: number,
+    expectedWorkerRevision: number,
+    removedId?: string,
+  ): Promise<void>;
 }
 export interface SkillCompiler {
   compile(source: SkillSource): Skill;

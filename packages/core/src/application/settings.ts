@@ -21,7 +21,7 @@ export class ManagementSettings implements ManagementQueue {
   workerRevision() {
     return this.state.workers.revision;
   }
-  publishModelChange() {
+  publishWorkerRevision() {
     this.state.workers.revision++;
   }
   publishRestored(state: ManagementState) {

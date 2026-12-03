@@ -90,6 +90,7 @@ export const skills = sqliteTable('skill_catalog', {
 export const policies = sqliteTable('permission_policies', {
   id: text().primaryKey(),
   data: text({ mode: 'json' }).$type<Catalog['policies'][number]>().notNull(),
+  managed: integer({ mode: 'boolean' }).notNull().default(false),
 });
 export const skillResources = sqliteTable(
   'skill_resources',

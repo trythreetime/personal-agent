@@ -26,9 +26,9 @@ import {
 import * as s from './schema/index.js';
 import { SqliteManagementSettingsStore } from './management-settings.js';
 import { SqliteModelSettingsStore } from './model-settings.js';
+import { SqlitePermissionSettingsStore } from './permission-settings.js';
 
 const restoreTables = [
-  'permission_policies',
   'digital_workers',
   'skill_catalog',
   'skill_resources',
@@ -102,6 +102,9 @@ export class SqlitePlatformStore implements PlatformStore {
   modelSettings() {
     return new SqliteModelSettingsStore(this.client);
   }
+  permissionSettings() {
+    return new SqlitePermissionSettingsStore(this.client);
+  }
   inspectBackup() {
     const entries = this.client
       .prepare("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
@@ -109,6 +112,8 @@ export class SqlitePlatformStore implements PlatformStore {
     const tables = new Set<string>([
       ...restoreTables,
       'model_configs',
+      'permission_policies',
+      'permission_settings',
       '_migrations',
       'model_settings',
       'model_credentials',
@@ -159,7 +164,6 @@ export class SqlitePlatformStore implements PlatformStore {
     next: ManagementState,
     expected: Pick<BackupRestoreRequest, 'expectedRevisions' | 'expectedStatistics'>,
     operationId: string,
-    catalog: Pick<Catalog, 'models' | 'policies'>,
   ) {
     this.client.prepare('ATTACH DATABASE ? AS restore_source').run(path);
     try {
@@ -205,13 +209,14 @@ export class SqlitePlatformStore implements PlatformStore {
           )
             throw new Error('Backup migration mismatch');
           this.client.pragma('defer_foreign_keys = ON');
-          // Keep local catalog and credential/relationship targets. Import only missing history rows.
-          this.client
-            .prepare(
-              `INSERT INTO model_configs(id,data) SELECT id,data FROM restore_source.model_configs
+          // Current environment owns both catalogs. Import missing foreign-key targets for history.
+          for (const table of ['model_configs', 'permission_policies'])
+            this.client
+              .prepare(
+                `INSERT INTO ${table}(id,data) SELECT id,data FROM restore_source.${table}
                WHERE true ON CONFLICT(id) DO NOTHING`,
-            )
-            .run();
+              )
+              .run();
           for (const table of [...restoreTables].reverse())
             this.client.prepare(`DELETE FROM ${table}`).run();
           for (const table of restoreTables) {
@@ -234,12 +239,6 @@ export class SqlitePlatformStore implements PlatformStore {
           this.client
             .prepare('UPDATE mcp_servers SET configurationRevision=?')
             .run(next.mcp.revision);
-          for (const policy of catalog.policies)
-            this.client
-              .prepare(
-                'INSERT INTO permission_policies(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
-              )
-              .run(policy.id, JSON.stringify(policy));
           if ((this.client.pragma('foreign_key_check') as unknown[]).length)
             throw new Error('Restored foreign keys invalid');
         })
@@ -348,7 +347,7 @@ export class SqlitePlatformStore implements PlatformStore {
       for (const p of c.policies)
         tx.insert(s.policies)
           .values({ id: p.id, data: p })
-          .onConflictDoUpdate({ target: s.policies.id, set: { data: p } })
+          .onConflictDoNothing({ target: s.policies.id })
           .run();
       for (const { body: _, resources: __, ...skill } of c.skills)
         tx.insert(s.skills)

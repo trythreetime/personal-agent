@@ -53,6 +53,7 @@ export interface WorkerOptionsDto {
   }>;
   policies: Array<{
     id: string;
+    name: string;
     toolIds: string[];
     readTaskFile: boolean;
     readSkillResources: boolean;

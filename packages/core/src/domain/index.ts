@@ -29,6 +29,7 @@ export const modelConfigSchema = z.object({
 });
 export const policySchema = z.object({
   id,
+  name: z.string().trim().min(1).max(80).optional(),
   allowedToolIds: z.array(id),
   readTaskFile: z.boolean(),
   readSkillResources: z.boolean(),
@@ -42,6 +43,15 @@ export function modelDisplayName(name: string, model?: string) {
 }
 
 export type PermissionPolicy = z.infer<typeof policySchema>;
+export function policyAllowsTool(policy: PermissionPolicy, toolId: string) {
+  return (
+    policy.allowedToolIds.includes(toolId) &&
+    (toolId !== 'read_file' || policy.readTaskFile) &&
+    (toolId !== 'read_skill_resource' || policy.readSkillResources)
+  );
+}
+export const skillReadToolIds = (hasResources: boolean) =>
+  hasResources ? ['load_skill', 'read_skill_resource'] : ['load_skill'];
 export { mcpServerConfigSchema } from '@digital-worker/contracts';
 export type { McpServerConfig } from '@digital-worker/contracts';
 export const mcpToolId = (serverId: string, toolName: string) =>

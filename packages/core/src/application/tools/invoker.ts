@@ -1,6 +1,7 @@
 import type { PlatformStore } from '../../ports/index.js';
 import {
   PlatformError,
+  policyAllowsTool,
   type ToolContext,
   type ToolDefinition,
   type RuntimeTool,
@@ -31,7 +32,7 @@ export function authorizedTools(
         if (
           !tool.enabled ||
           !worker.toolIds.includes(tool.id) ||
-          !policy.allowedToolIds.includes(tool.id)
+          !policyAllowsTool(policy, tool.id)
         )
           throw new PlatformError('TOOL_NOT_AUTHORIZED', '工具未获授权', 403);
         if (tool.source && !(worker.mcpServerIds ?? []).includes(tool.source.serverId))

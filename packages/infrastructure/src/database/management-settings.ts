@@ -195,7 +195,6 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
               'mcp_servers',
               'digital_workers',
               'skill_catalog',
-              'permission_policies',
             ])
               this.client.prepare(`DELETE FROM ${table}`).run();
           }
@@ -204,7 +203,7 @@ export class SqliteManagementSettingsStore implements ManagementStateStore {
           );
           for (const model of this.catalog.models) insertModel.run(model.id, JSON.stringify(model));
           const insertPolicy = this.client.prepare(
-            'INSERT INTO permission_policies(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data',
+            'INSERT INTO permission_policies(id,data) VALUES(?,?) ON CONFLICT(id) DO NOTHING',
           );
           for (const policy of this.catalog.policies)
             insertPolicy.run(policy.id, JSON.stringify(policy));

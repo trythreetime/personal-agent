@@ -178,7 +178,7 @@ export class ModelManagement {
     const publish = this.platform.prepareModels(models, next.archivedModels);
     await this.store.save(next, this.state.revision, this.settings.workerRevision(), removal);
     this.state = next;
-    this.settings.publishModelChange();
+    this.settings.publishWorkerRevision();
     this.credentials.publish(next.secrets);
     this.catalog.models = models;
     this.catalog.archivedModels = next.archivedModels;

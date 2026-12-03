@@ -120,7 +120,7 @@ onMounted(load);
       </div>
       <div>
         <h3>保留的内容</h3>
-        <p>保留当前模型配置及凭证、服务端环境配置、仓库预设和已有备份。</p>
+        <p>保留当前权限策略、模型配置及凭证、服务端环境配置、仓库预设和已有备份。</p>
       </div>
     </div>
     <div v-if="loading" class="reset-summary"><Spin size="small" /> 正在读取当前数据…</div>

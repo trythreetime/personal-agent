@@ -22,6 +22,7 @@ import {
   BookOutlined,
   SettingOutlined,
   CloudServerOutlined,
+  SafetyOutlined,
 } from '@ant-design/icons-vue';
 import { api } from './lib/api';
 import { uiLocale, uiTheme } from './ui/theme';
@@ -39,9 +40,11 @@ const currentSection = computed(() =>
         ? 'skills'
         : route.path === '/models'
           ? 'models'
-          : route.path === '/settings'
-            ? 'settings'
-            : 'workers',
+          : route.path === '/permissions'
+            ? 'permissions'
+            : route.path === '/settings'
+              ? 'settings'
+              : 'workers',
 );
 const selectedKeys = computed(() => [currentSection.value]);
 const sectionTitle = computed(
@@ -53,6 +56,7 @@ const sectionTitle = computed(
       skills: 'Skill 管理',
       settings: '系统设置',
       models: '模型管理',
+      permissions: '权限策略',
     })[currentSection.value],
 );
 onMounted(async () => {
@@ -107,6 +111,10 @@ onMounted(async () => {
               ><template #icon><SettingOutlined aria-hidden="true" /></template
               ><RouterLink to="/settings">系统设置</RouterLink></MenuItem
             >
+            <MenuItem key="permissions"
+              ><template #icon><SafetyOutlined aria-hidden="true" /></template
+              ><RouterLink to="/permissions">权限策略</RouterLink></MenuItem
+            >
           </Menu>
         </nav>
         <div v-if="!collapsed" class="sidebar-bottom">
@@ -134,6 +142,7 @@ onMounted(async () => {
               <MenuItem key="skills"><RouterLink to="/skills">Skill 管理</RouterLink></MenuItem>
               <MenuItem key="models"><RouterLink to="/models">模型</RouterLink></MenuItem>
               <MenuItem key="settings"><RouterLink to="/settings">设置</RouterLink></MenuItem>
+              <MenuItem key="permissions"><RouterLink to="/permissions">权限</RouterLink></MenuItem>
             </Menu>
           </nav>
           <Tag class="local-badge">LOCAL</Tag>

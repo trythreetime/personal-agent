@@ -27,9 +27,10 @@ export class DemoRuntime implements AgentRuntime {
     }
     let content = '';
     let offset = 0;
-    if (plan.fileId)
+    const readableFileId = tools.some((tool) => tool.id === 'read_file') ? plan.fileId : null;
+    if (readableFileId)
       do {
-        const result = await invoke('read_file', { fileId: plan.fileId, offset });
+        const result = await invoke('read_file', { fileId: readableFileId, offset });
         content += String(result.content);
         offset = Number(result.nextOffset);
         if (!result.truncated) break;
@@ -41,12 +42,14 @@ export class DemoRuntime implements AgentRuntime {
       .slice(0, 8)
       .map((s) => s.replace(/^[#*>\-\d.\s]+/, '').slice(0, 140));
     const output = [
-      plan.fileId ? '# 需求分析预览' : '# 对话预览',
+      readableFileId ? '# 需求分析预览' : '# 对话预览',
       '> 当前为本地演示模式。以下内容由固定模板与文档摘录组成，未调用大模型，不代表真实智能分析结果。',
       '## 需求摘要',
-      plan.fileId
+      readableFileId
         ? `已读取 **${plan.fileName}**，共 ${content.length.toLocaleString('zh-CN')} 个字符。`
-        : '本次是文字会话，没有上传文档。',
+        : plan.fileId
+          ? '当前权限策略禁止读取附件。'
+          : '本次是文字会话，没有上传文档。',
       `本次要求：${plan.input}`,
       ...(plan.history.length
         ? [`本会话已有 ${plan.history.length / 2} 轮已完成对话，以下为本次固定流程预览。`]
@@ -58,7 +61,12 @@ export class DemoRuntime implements AgentRuntime {
       '## 开发任务',
       '- 复核业务目标与使用场景。\n- 明确输入、处理过程与输出。\n- 为每项功能补充交付物和依赖。',
       '## 验收标准',
-      `${plan.fileId ? '- 当前任务已加载绑定技能并读取上传文件。' : '- 已完成文字消息的传递与绑定技能加载。'}\n- 执行过程与结果可以保存、回看。\n- 刷新页面后可以恢复已经保存的输出。`,
+      [
+        ...(plan.snapshot.skills.length ? ['- 已加载绑定技能。'] : []),
+        readableFileId ? '- 已读取上传文件。' : '- 已完成文字消息的传递。',
+        '- 执行过程与结果可以保存、回看。',
+        '- 刷新页面后可以恢复已经保存的输出。',
+      ].join('\n'),
       '## 待确认问题',
       '- 文档中的优先级、规模和边界是否已由需求方确认？\n- 接入真实模型后，复核分析与文档原文是否一致。',
     ].join('\n\n');

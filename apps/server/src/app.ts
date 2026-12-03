@@ -29,6 +29,8 @@ import {
   providerModelWriteSchema,
   providerModelImportSchema,
   modelDeletionRequestSchema,
+  permissionPolicyDeleteSchema,
+  permissionPolicyWriteSchema,
 } from '@digital-worker/contracts';
 import { bootstrap, type BootstrapOptions } from './bootstrap/index.js';
 import { streamEvents } from './http/sse/index.js';
@@ -109,6 +111,28 @@ export async function createApp(options: BootstrapOptions) {
     reply.code(status).send({ code, message, requestId: request.id });
   });
   app.get('/api/skills', async () => services.skills.list());
+  const policyParams = z.object({ id: workerIdSchema });
+  app.get('/api/permission-policies', async () => services.permissions.list());
+  app.get('/api/permission-policies/:id', async (request) =>
+    services.permissions.detail(policyParams.parse(request.params).id),
+  );
+  app.post('/api/permission-policies', async (request, reply) =>
+    reply
+      .code(201)
+      .send(await services.permissions.save(permissionPolicyWriteSchema.parse(request.body))),
+  );
+  app.put('/api/permission-policies/:id', async (request) =>
+    services.permissions.save(
+      permissionPolicyWriteSchema.parse(request.body),
+      policyParams.parse(request.params).id,
+    ),
+  );
+  app.delete('/api/permission-policies/:id', async (request) =>
+    services.permissions.remove(
+      policyParams.parse(request.params).id,
+      permissionPolicyDeleteSchema.parse(request.body),
+    ),
+  );
   app.get('/api/model-providers', async () => services.models.providers());
   app.get('/api/model-providers/:id', async (request) =>
     services.models.providerDetail(providerParams.parse(request.params).id),
@@ -362,6 +386,7 @@ export async function createApp(options: BootstrapOptions) {
     await services.models.close();
     await services.backupRestore.close();
     await services.workers.close();
+    await services.permissions.close();
     await services.skills.close();
     for (const close of connections) close();
     await platform.stop();

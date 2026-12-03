@@ -158,7 +158,7 @@ export class LocalBackupRecovery implements BackupRecoveryStore {
         state,
         install: (operationId) => this.archives.installRestore(operationId, directories),
         commit: (next, expected, operationId) =>
-          this.store.restoreBackup(databasePath, next, expected, operationId, this.catalog),
+          this.store.restoreBackup(databasePath, next, expected, operationId),
         close: () => rm(preparedPath, { recursive: true, force: true }),
       };
     } catch (error) {

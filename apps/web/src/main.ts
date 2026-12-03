@@ -12,6 +12,7 @@ const router = createRouter({
     { path: '/skills', component: () => import('./pages/Skills.vue') },
     { path: '/history', component: () => import('./pages/History.vue') },
     { path: '/models', component: () => import('./pages/Models.vue') },
+    { path: '/permissions', component: () => import('./pages/Permissions.vue') },
     { path: '/settings', component: () => import('./pages/Settings.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
