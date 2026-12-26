@@ -6,8 +6,12 @@ import type {
   RunEvent,
   RunStatus,
   TaskDto,
+  TaskFilters,
+  TaskPage,
+  HistoryWorker,
   Usage,
   SessionDto,
+  SessionPage,
   SkillSource,
   ResetStatistics,
   FactoryResetMode,
@@ -158,6 +162,7 @@ export interface PlatformStore {
     requestKey: string;
     requestDigest: string;
     input: CreateTask;
+    inheritUpload?: boolean;
     snapshot: ExecutionSnapshot;
   }): Promise<TaskDto>;
   getTask(id: string): Promise<TaskRecord | null>;
@@ -166,13 +171,21 @@ export interface PlatformStore {
     offset: number,
     workerId?: string,
     sessionId?: string,
-  ): Promise<{ items: TaskDto[]; total: number }>;
+    filters?: TaskFilters,
+  ): Promise<TaskPage>;
+  historyWorkers(): Promise<HistoryWorker[]>;
   getSession(id: string): Promise<SessionDto | null>;
-  listSessions(
+  updateSession(
+    id: string,
     workerId: string,
-    limit: number,
-    offset: number,
-  ): Promise<{ items: SessionDto[]; total: number }>;
+    expectedRevision: number,
+    change: {
+      title?: string;
+      pinned?: boolean;
+      deletedAt?: string;
+    },
+  ): Promise<SessionDto>;
+  listSessions(workerId: string, limit: number, offset: number, q?: string): Promise<SessionPage>;
   sessionHistory(sessionId: string, beforeTaskId: string): Promise<ConversationMessage[]>;
   getRun(id: string): Promise<StoredRun | null>;
   claimNext(): Promise<StoredRun | null>;

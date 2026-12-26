@@ -23,11 +23,18 @@ import {
   SendOutlined,
   StopOutlined,
 } from '@ant-design/icons-vue';
-import type { SessionDto, TaskDto, UploadDto, WorkerDto } from '@digital-worker/contracts';
+import type {
+  SessionDto,
+  TaskDto,
+  TaskPage,
+  UploadDto,
+  WorkerDto,
+} from '@digital-worker/contracts';
 import { isTerminal } from '@digital-worker/contracts';
-import { api, dateTime, describeError, statusLabels } from '../../lib/api';
+import { api, describeError } from '../../lib/api';
 import { useRun } from '../tasks/useRun';
 import ConversationTurn from './ConversationTurn.vue';
+import { useSessionDirectory } from './useSessionDirectory';
 import SessionSidebar from './SessionSidebar.vue';
 import WorkerDetails from './WorkerDetails.vue';
 
@@ -38,64 +45,77 @@ const composer = ref<{ focus: () => void } | null>(null);
 const closeButton = ref<{ focus: () => void } | null>(null);
 const screens = Grid.useBreakpoint();
 const mobile = computed(() => !screens.value.md);
-const sessions = ref<SessionDto[]>([]);
-const sessionTotal = ref(0);
+const { sessions, sessionTotal, listLoading, listError, search, refreshSessions, startPolling } =
+  useSessionDirectory(props.worker.id);
+const selected = ref<SessionDto>();
+const newerCount = ref(0);
+const focused = ref<string>();
 const selectedId = ref<string | null>(props.sessionId ?? null);
 const turns = ref<TaskDto[]>([]);
+const canSend = computed(
+  () =>
+    props.worker.ready &&
+    !selected.value?.deleted &&
+    !newerCount.value &&
+    (!selectedId.value || turns.value.length > 0),
+);
 const taskTotal = ref(0);
 const loading = ref(false);
-const listLoading = ref(true);
 const submitting = ref(false);
 const detailsOpen = ref(false);
 const sidebarOpen = ref(false);
 const input = ref('');
 const file = ref<File | null>(null);
 const formError = ref('');
-const listError = ref('');
 const { task, events, text, connection, error, load, cancel, stop } = useRun();
 const active = computed(() => Boolean(task.value && !isTerminal(task.value.run.status)));
 const visibleTurns = computed(() =>
   turns.value.map((turn) => (turn.id === task.value?.id ? task.value : turn)),
 );
-const selected = computed(() => sessions.value.find((session) => session.id === selectedId.value));
+watch(sessions, async (items, _, onCleanup) => {
+  const id = selectedId.value;
+  if (!id || listLoading.value || selected.value?.deleted) return;
+  let current = items.find((session) => session.id === id);
+  // A filtered or paginated list may omit the selected session. Keep its
+  // actual title and read-only state even if another tab removes it.
+  if (!current) {
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    try {
+      current = await api<SessionDto>('/sessions/' + encodeURIComponent(id), {
+        signal: controller.signal,
+      });
+      if (
+        controller.signal.aborted ||
+        selectedId.value !== id ||
+        current.workerId !== props.worker.id
+      )
+        return;
+    } catch (e) {
+      if (!controller.signal.aborted && selectedId.value === id) listError.value = describeError(e);
+      return;
+    }
+  }
+  if (!selected.value || current.revision >= selected.value.revision) selected.value = current;
+});
+async function onSessionChanged(session: SessionDto) {
+  if (session.id === selectedId.value) {
+    if (session.deleted) await chooseSession(null);
+    else selected.value = session;
+  }
+  await refreshSessions();
+}
 const contextualFile = computed(
   () => [...turns.value].reverse().find((turn) => turn.upload)?.upload ?? null,
 );
 let upload: UploadDto | null = null;
 let key = crypto.randomUUID();
 let generation = 0;
-let polling: ReturnType<typeof setInterval>;
-let listRequest = false;
 let disposed = false;
 function focusInput() {
   if (disposed || detailsOpen.value) return;
-  if (active.value || loading.value || !props.worker.ready) closeButton.value?.focus();
+  if (active.value || loading.value || !canSend.value) closeButton.value?.focus();
   else composer.value?.focus();
-}
-async function refreshSessions(more = false) {
-  if (listRequest) return;
-  listRequest = true;
-  try {
-    const result = await api<{ items: SessionDto[]; total: number }>(
-      `/sessions?workerId=${encodeURIComponent(props.worker.id)}&limit=20&offset=${more ? sessions.value.length : 0}`,
-    );
-    const fetched = new Set(result.items.map((session) => session.id));
-    sessions.value = more
-      ? [
-          ...sessions.value,
-          ...result.items.filter(
-            (session) => !sessions.value.some((existing) => existing.id === session.id),
-          ),
-        ]
-      : [...result.items, ...sessions.value.filter((session) => !fetched.has(session.id))];
-    sessionTotal.value = result.total;
-    listError.value = '';
-  } catch (e) {
-    listError.value = describeError(e);
-  } finally {
-    listLoading.value = false;
-    listRequest = false;
-  }
 }
 function clearRun() {
   stop();
@@ -108,6 +128,9 @@ async function chooseSession(id: string | null, notify = true) {
   if (submitting.value) return;
   const current = ++generation;
   selectedId.value = id;
+  selected.value = undefined;
+  focused.value = notify ? undefined : props.focusTaskId;
+  newerCount.value = 0;
   sidebarOpen.value = false;
   clearRun();
   turns.value = [];
@@ -126,20 +149,22 @@ async function chooseSession(id: string | null, notify = true) {
   }
   loading.value = true;
   try {
-    const session = await api<SessionDto>(`/sessions/${id}`);
+    const session = await api<SessionDto>(`/sessions/${encodeURIComponent(id)}`);
     if (current !== generation) return;
     if (session.workerId !== props.worker.id) {
       formError.value = '该会话不属于当前数字人';
       return;
     }
-    const result = await api<{ items: TaskDto[]; total: number }>(
-      `/tasks?workerId=${encodeURIComponent(props.worker.id)}&sessionId=${id}&limit=20`,
-    );
+    selected.value = session;
+    const params = new URLSearchParams({ workerId: props.worker.id, sessionId: id, limit: '20' });
+    if (focused.value) params.set('focusTaskId', focused.value);
+    const result = await api<TaskPage>('/tasks?' + params);
     if (current !== generation) return;
     turns.value = result.items.reverse();
+    newerCount.value = result.offset;
     taskTotal.value = result.total;
     const latest = turns.value.at(-1);
-    if (latest) await load(latest.id);
+    if (latest && !newerCount.value) await load(latest.id);
     if (current !== generation) return;
     await scrollToConversation();
   } catch (e) {
@@ -152,21 +177,32 @@ async function chooseSession(id: string | null, notify = true) {
     }
   }
 }
-async function olderMessages() {
+async function moreMessages(earlier: boolean) {
   if (!selectedId.value || loading.value) return;
   const id = selectedId.value;
   const current = generation;
   const oldHeight = conversation.value?.scrollHeight ?? 0;
   loading.value = true;
   try {
-    const result = await api<{ items: TaskDto[]; total: number }>(
-      `/tasks?workerId=${encodeURIComponent(props.worker.id)}&sessionId=${id}&limit=20&offset=${turns.value.length}`,
+    const limit = earlier ? 20 : Math.min(20, newerCount.value);
+    const offset = earlier ? newerCount.value + turns.value.length : newerCount.value - limit;
+    const result = await api<TaskPage>(
+      `/tasks?workerId=${encodeURIComponent(props.worker.id)}&sessionId=${encodeURIComponent(id)}&limit=${limit}&offset=${offset}`,
     );
     if (current !== generation) return;
-    turns.value = [...result.items.reverse(), ...turns.value];
-    taskTotal.value = result.total;
+    if (result.total !== taskTotal.value) {
+      formError.value = '会话有新消息，请重新打开会话。';
+      return;
+    }
+    const batch = result.items.reverse();
+    if (earlier) turns.value = [...batch, ...turns.value];
+    else {
+      turns.value.push(...batch);
+      newerCount.value = offset;
+      if (!offset && turns.value.length) await load(turns.value.at(-1)!.id);
+    }
     await nextTick();
-    if (conversation.value)
+    if (earlier && conversation.value && current === generation)
       conversation.value.scrollTop += conversation.value.scrollHeight - oldHeight;
   } catch (e) {
     if (current === generation) formError.value = describeError(e);
@@ -176,14 +212,15 @@ async function olderMessages() {
 }
 async function scrollToConversation() {
   await nextTick();
-  if (props.focusTaskId) {
+  if (focused.value) {
     conversation.value
-      ?.querySelector(`[data-task-id="${props.focusTaskId}"]`)
+      ?.querySelector(`[data-task-id="${CSS.escape(focused.value)}"]`)
       ?.scrollIntoView({ block: 'start' });
   } else if (conversation.value) conversation.value.scrollTop = conversation.value.scrollHeight;
 }
 watch(text, async () => {
   const element = conversation.value;
+  if (focused.value && focused.value !== task.value?.id) return;
   if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 160) {
     await nextTick();
     element.scrollTop = element.scrollHeight;
@@ -200,9 +237,10 @@ watch(
   },
 );
 watch(
-  () => props.sessionId,
-  (id) => {
-    if ((id ?? null) !== selectedId.value) void chooseSession(id ?? null, false);
+  () => [props.sessionId, props.focusTaskId] as const,
+  ([id, focus]) => {
+    if ((id ?? null) !== selectedId.value || focus !== focused.value)
+      void chooseSession(id ?? null, false);
   },
 );
 watch(input, () => {
@@ -241,13 +279,7 @@ function sample() {
   input.value = '请分析这份文档，梳理核心功能、开发任务、验收标准和待确认问题。';
 }
 async function send() {
-  if (
-    !input.value.trim() ||
-    submitting.value ||
-    active.value ||
-    loading.value ||
-    !props.worker.ready
-  )
+  if (!input.value.trim() || submitting.value || active.value || loading.value || !canSend.value)
     return;
   submitting.value = true;
   formError.value = '';
@@ -268,6 +300,8 @@ async function send() {
       }),
     });
     if (disposed) return;
+    focused.value = undefined;
+    if (!selectedId.value) search.value = '';
     selectedId.value = value.sessionId;
     emit('session', value.sessionId);
     turns.value.push(value);
@@ -298,14 +332,11 @@ onMounted(async () => {
   if (disposed) return;
   await chooseSession(props.sessionId ?? sessions.value[0]?.id ?? null, !props.sessionId);
   if (disposed) return;
-  polling = setInterval(() => {
-    void refreshSessions();
-  }, 3000);
+  startPolling();
 });
 onBeforeUnmount(() => {
   disposed = true;
   generation++;
-  clearInterval(polling);
 });
 </script>
 
@@ -354,6 +385,8 @@ onBeforeUnmount(() => {
       <div class="worker-drawer-body" :class="{ 'is-mobile': mobile }">
         <SessionSidebar
           v-if="!mobile"
+          v-model:search="search"
+          @changed="onSessionChanged"
           :sessions="sessions"
           :selected-id="selectedId"
           :total="sessionTotal"
@@ -380,6 +413,8 @@ onBeforeUnmount(() => {
         >
           <div class="session-drawer-panel" role="dialog" aria-modal="true" aria-label="会话列表">
             <SessionSidebar
+              v-model:search="search"
+              @changed="onSessionChanged"
               :sessions="sessions"
               :selected-id="selectedId"
               :total="sessionTotal"
@@ -401,7 +436,13 @@ onBeforeUnmount(() => {
             <div>
               <h3>{{ selected?.title || (selectedId ? '会话' : '新会话') }}</h3>
               <span>{{
-                active ? '正在回复' : selectedId ? '内容自动保存' : '开始与数字人交流'
+                selected?.deleted
+                  ? '已删除 · 只读'
+                  : active
+                    ? '正在回复'
+                    : selectedId
+                      ? '内容自动保存'
+                      : '开始与数字人交流'
               }}</span>
             </div>
             <Tag v-if="worker.mode === 'demo'">演示模式</Tag>
@@ -415,11 +456,11 @@ onBeforeUnmount(() => {
           />
           <div ref="conversation" class="conversation-scroll" aria-label="对话消息">
             <Button
-              v-if="turns.length < taskTotal"
+              v-if="turns.length + newerCount < taskTotal"
               type="link"
               block
               :loading="loading"
-              @click="olderMessages"
+              @click="moreMessages(true)"
               >加载更早的消息</Button
             >
             <div v-if="loading && !turns.length" class="conversation-loading">
@@ -452,10 +493,19 @@ onBeforeUnmount(() => {
               v-for="turn in visibleTurns"
               :key="turn.id"
               :task="turn"
+              :class="{ 'focused-turn': turn.id === focused }"
               :worker-name="worker.name"
               :text="turn.id === task?.id ? text : undefined"
               :events="turn.id === task?.id ? events : undefined"
             />
+            <Button
+              v-if="newerCount"
+              type="link"
+              block
+              :loading="loading"
+              @click="moreMessages(false)"
+              >加载更新的消息</Button
+            >
           </div>
           <Alert
             v-if="error || formError"
@@ -471,7 +521,20 @@ onBeforeUnmount(() => {
             :message="worker.unavailableReason || '数字人暂不可用'"
             class="chat-error"
           />
-          <form class="chat-composer" @submit.prevent="send">
+          <Alert
+            v-if="selected?.deleted"
+            type="info"
+            show-icon
+            message="会话已删除，仅可查看历史。"
+            class="chat-error"
+          />
+          <div v-if="newerCount" class="history-jump">
+            <span>还有 {{ newerCount }} 条更新的消息</span>
+            <Button type="primary" :disabled="loading" @click="chooseSession(selectedId)"
+              >返回最新消息</Button
+            >
+          </div>
+          <form v-else class="chat-composer" @submit.prevent="send">
             <Tag v-if="file" color="blue" class="composer-attachment"
               ><FileTextOutlined aria-hidden="true" /> {{ file.name
               }}<Button
@@ -494,7 +557,7 @@ onBeforeUnmount(() => {
               :auto-size="{ minRows: 1, maxRows: 5 }"
               placeholder="输入消息，或上传一份文档开始交流…"
               :maxlength="10000"
-              :disabled="submitting || active || !worker.ready || loading"
+              :disabled="submitting || active || !canSend || loading"
               @keydown="keyboard"
             />
             <div class="composer-toolbar">
@@ -505,8 +568,8 @@ onBeforeUnmount(() => {
                   :before-upload="beforeUpload"
                   :show-upload-list="false"
                   :max-count="1"
-                  :disabled="submitting || active || loading || !worker.ready"
-                  ><Button type="text" :disabled="submitting || active || loading || !worker.ready"
+                  :disabled="submitting || active || loading || !canSend"
+                  ><Button type="text" :disabled="submitting || active || loading || !canSend"
                     ><template #icon><PaperClipOutlined aria-hidden="true" /></template
                     >上传文档</Button
                   ></Upload
@@ -525,7 +588,7 @@ onBeforeUnmount(() => {
                 type="primary"
                 html-type="submit"
                 :loading="submitting"
-                :disabled="!input.trim() || submitting || loading || !worker.ready"
+                :disabled="!input.trim() || submitting || loading || !canSend"
                 ><template #icon><SendOutlined aria-hidden="true" /></template
                 >{{ submitting ? '发送中…' : '发送消息' }}</Button
               >

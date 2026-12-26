@@ -1,6 +1,21 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { and, asc, count, desc, eq, gt, max, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gt,
+  gte,
+  lt,
+  isNull,
+  max,
+  inArray,
+  isNotNull,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import { readFileSync, readdirSync, chmodSync, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {
@@ -21,6 +36,7 @@ import {
   type RunStatus,
   type Usage,
   type SessionDto,
+  type TaskFilters,
   type BackupRestoreRequest,
 } from '@digital-worker/contracts';
 import * as s from './schema/index.js';
@@ -412,6 +428,8 @@ export class SqlitePlatformStore implements PlatformStore {
         if (!session) throw new PlatformError('NOT_FOUND', '会话不存在', 404);
         if (session.workerId !== args.input.workerId)
           throw new PlatformError('SESSION_NOT_AUTHORIZED', '会话不属于当前数字人', 403);
+        if (session.deletedAt)
+          throw new PlatformError('SESSION_DELETED', '会话已删除，仅可查看历史', 409);
         const busy = tx
           .select({ id: s.runs.id })
           .from(s.runs)
@@ -427,12 +445,12 @@ export class SqlitePlatformStore implements PlatformStore {
           throw new PlatformError('SESSION_BUSY', '当前会话正在回复，请等待完成后再发送', 409);
       }
       const inherited =
-        args.input.sessionId && !args.input.uploadId
+        args.input.sessionId && !args.input.uploadId && args.inheritUpload !== false
           ? tx
               .select({ uploadId: s.tasks.uploadId })
               .from(s.tasks)
               .where(and(eq(s.tasks.sessionId, args.sessionId), isNotNull(s.tasks.uploadId)))
-              .orderBy(desc(s.tasks.createdAt), desc(s.tasks.id))
+              .orderBy(desc(s.tasks.createdAt), desc(sql`tasks.rowid`))
               .get()?.uploadId
           : null;
       const uploadId = args.input.uploadId ?? inherited;
@@ -463,6 +481,11 @@ export class SqlitePlatformStore implements PlatformStore {
       if (!args.input.sessionId)
         tx.insert(s.sessions)
           .values({ id: args.sessionId, workerId: args.input.workerId, createdAt })
+          .run();
+      else
+        tx.update(s.sessions)
+          .set({ revision: sql`revision + 1` })
+          .where(eq(s.sessions.id, args.sessionId))
           .run();
       tx.insert(s.tasks)
         .values({
@@ -505,23 +528,113 @@ export class SqlitePlatformStore implements PlatformStore {
   async getTask(id: string) {
     return this.task(id);
   }
-  async listTasks(limit: number, offset: number, workerId?: string, sessionId?: string) {
+  async historyWorkers() {
+    // A renamed or removed worker remains selectable by the name on its last task.
+    return this.db
+      .select({ id: s.tasks.workerId, name: s.tasks.workerName })
+      .from(s.tasks)
+      .where(sql`tasks.rowid IN (SELECT MAX(rowid) FROM tasks GROUP BY workerId)`)
+      .orderBy(s.tasks.workerName, s.tasks.workerId)
+      .all();
+  }
+  async listTasks(
+    limit: number,
+    offset: number,
+    workerId?: string,
+    sessionId?: string,
+    filters: TaskFilters = {},
+  ) {
+    const { q, status, from, to, focusTaskId } = filters;
+    if (focusTaskId) {
+      const target = this.db
+        .select({ createdAt: s.tasks.createdAt, row: sql<number>`tasks.rowid` })
+        .from(s.tasks)
+        .where(
+          and(
+            eq(s.tasks.id, focusTaskId),
+            eq(s.tasks.sessionId, sessionId!),
+            workerId ? eq(s.tasks.workerId, workerId) : undefined,
+          ),
+        )
+        .get();
+      if (!target) throw new PlatformError('NOT_FOUND', '当前会话中找不到这条任务', 404);
+      // Same ordering as the list, including ties within a millisecond.
+      const newer = this.db
+        .select({ n: count() })
+        .from(s.tasks)
+        .where(
+          and(
+            eq(s.tasks.sessionId, sessionId!),
+            sql`(tasks.createdAt, tasks.rowid) > (${target.createdAt}, ${target.row})`,
+          ),
+        )
+        .get()!.n;
+      offset = Math.max(0, newer + 1 - limit);
+    }
     const filter = and(
       workerId ? eq(s.tasks.workerId, workerId) : undefined,
       sessionId ? eq(s.tasks.sessionId, sessionId) : undefined,
+      status ? eq(s.runs.status, status) : undefined,
+      from ? gte(s.tasks.createdAt, from) : undefined,
+      to ? lt(s.tasks.createdAt, to) : undefined,
+      q
+        ? sql`(instr(lower(${s.tasks.input}), lower(${q})) > 0
+          OR instr(lower(${s.uploads.name}), lower(${q})) > 0
+          OR instr(lower(${s.runs.output}), lower(${q})) > 0)`
+        : undefined,
     );
-    const rows = this.db
-      .select({ id: s.tasks.id })
+    const total = this.db
+      .select({ n: count() })
       .from(s.tasks)
+      .innerJoin(s.runs, eq(s.runs.taskId, s.tasks.id))
+      .leftJoin(s.uploads, eq(s.uploads.id, s.tasks.uploadId))
       .where(filter)
-      .orderBy(desc(s.tasks.createdAt), desc(sql`${s.tasks}.rowid`))
+      .get()!.n;
+    // Avoid loading potentially large execution snapshots for every list row.
+    const items = this.db
+      .select({
+        id: s.tasks.id,
+        sessionId: s.tasks.sessionId,
+        workerId: s.tasks.workerId,
+        workerName: s.tasks.workerName,
+        input: s.tasks.input,
+        createdAt: s.tasks.createdAt,
+        readOnly:
+          sql`${s.sessions.deletedAt} IS NOT NULL OR ${s.workers.deletedAt} IS NOT NULL`.mapWith(
+            Boolean,
+          ),
+        upload: {
+          id: s.uploads.id,
+          name: s.uploads.name,
+          size: s.uploads.size,
+          createdAt: s.uploads.createdAt,
+        },
+        run: {
+          id: s.runs.id,
+          taskId: s.runs.taskId,
+          status: s.runs.status,
+          output: s.runs.output,
+          usage: s.runs.usage,
+          error: s.runs.error,
+          createdAt: s.runs.createdAt,
+          startedAt: s.runs.startedAt,
+          endedAt: s.runs.endedAt,
+        },
+      })
+      .from(s.tasks)
+      .innerJoin(s.runs, eq(s.runs.taskId, s.tasks.id))
+      .innerJoin(s.sessions, eq(s.sessions.id, s.tasks.sessionId))
+      .innerJoin(s.workers, eq(s.workers.id, s.tasks.workerId))
+      .leftJoin(s.uploads, eq(s.uploads.id, s.tasks.uploadId))
+      .where(filter)
+      .orderBy(desc(s.tasks.createdAt), desc(sql`tasks.rowid`))
       .limit(limit)
       .offset(offset)
       .all();
-    return {
-      items: rows.map((t) => this.task(t.id)!),
-      total: this.db.select({ n: count() }).from(s.tasks).where(filter).get()!.n,
-    };
+    return { items, total, offset };
+  }
+  private sessionTitle() {
+    return sql<string>`coalesce(sessions.customTitle, (select substr(input, 1, 40) from tasks where sessionId = sessions.id order by createdAt asc, rowid asc limit 1), '新会话')`;
   }
   private sessionQuery() {
     return this.db
@@ -529,7 +642,10 @@ export class SqlitePlatformStore implements PlatformStore {
         id: s.sessions.id,
         workerId: s.sessions.workerId,
         createdAt: s.sessions.createdAt,
-        title: sql<string>`coalesce((select substr(input, 1, 40) from tasks where sessionId = sessions.id order by createdAt asc, rowid asc limit 1), '新会话')`,
+        title: this.sessionTitle(),
+        revision: s.sessions.revision,
+        pinned: s.sessions.pinned,
+        deleted: sql`${s.sessions.deletedAt} is not null`.mapWith(Boolean),
         updatedAt:
           sql<string>`coalesce((select max(createdAt) from tasks where sessionId = sessions.id), sessions.createdAt)`.as(
             'updated_at',
@@ -544,19 +660,63 @@ export class SqlitePlatformStore implements PlatformStore {
   async getSession(id: string) {
     return this.sessionQuery().where(eq(s.sessions.id, id)).get() ?? null;
   }
-  async listSessions(workerId: string, limit: number, offset: number) {
+  async updateSession(
+    id: string,
+    workerId: string,
+    expectedRevision: number,
+    change: Parameters<PlatformStore['updateSession']>[3],
+  ) {
+    return this.db.transaction(
+      (tx) => {
+        if (
+          change.deletedAt &&
+          tx
+            .select({ id: s.runs.id })
+            .from(s.runs)
+            .innerJoin(s.tasks, eq(s.tasks.id, s.runs.taskId))
+            .where(and(eq(s.tasks.sessionId, id), inArray(s.runs.status, ['queued', 'running'])))
+            .get()
+        )
+          throw new PlatformError('SESSION_BUSY', '会话有活动或排队任务，请先停止或等待完成', 409);
+        const result = tx
+          .update(s.sessions)
+          .set({
+            customTitle: change.title,
+            pinned: change.pinned,
+            deletedAt: change.deletedAt,
+            revision: expectedRevision + 1,
+          })
+          .where(
+            and(
+              eq(s.sessions.id, id),
+              eq(s.sessions.workerId, workerId),
+              isNull(s.sessions.deletedAt),
+              eq(s.sessions.revision, expectedRevision),
+              sql`exists (select 1 from digital_workers where id = ${workerId} and deletedAt is null)`,
+            ),
+          )
+          .run();
+        if (!result.changes)
+          throw new PlatformError('SESSION_CONFLICT', '会话已变化，请刷新后重试', 409);
+        return this.sessionQuery().where(eq(s.sessions.id, id)).get()!;
+      },
+      { behavior: 'immediate' },
+    );
+  }
+  async listSessions(workerId: string, limit: number, offset: number, q?: string) {
+    const filter = and(
+      eq(s.sessions.workerId, workerId),
+      isNull(s.sessions.deletedAt),
+      q ? sql`instr(lower(${this.sessionTitle()}), lower(${q})) > 0` : undefined,
+    );
     return {
       items: this.sessionQuery()
-        .where(eq(s.sessions.workerId, workerId))
-        .orderBy(desc(sql`updated_at`), desc(s.sessions.id))
+        .where(filter)
+        .orderBy(desc(s.sessions.pinned), desc(sql`updated_at`), desc(s.sessions.id))
         .limit(limit)
         .offset(offset)
         .all(),
-      total: this.db
-        .select({ n: count() })
-        .from(s.sessions)
-        .where(eq(s.sessions.workerId, workerId))
-        .get()!.n,
+      total: this.db.select({ n: count() }).from(s.sessions).where(filter).get()!.n,
     };
   }
   async sessionHistory(sessionId: string, beforeTaskId: string) {

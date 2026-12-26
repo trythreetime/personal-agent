@@ -1,6 +1,10 @@
 import {
   createTaskSchema,
   isTerminal,
+  sessionDeleteSchema,
+  sessionUpdateSchema,
+  type SessionDelete,
+  type SessionUpdate,
   type CreateTask,
   type WorkerDto,
 } from '@digital-worker/contracts';
@@ -371,15 +375,18 @@ export class AgentPlatform {
     this.workers = new Registry(workers);
     this.deps.catalog = { ...this.deps.catalog, workers };
   }
-  async upload(name: string, data: Uint8Array) {
+  private async withInput<T>(operation: () => Promise<T>) {
     if (this.maintenance)
-      throw new PlatformError('PLATFORM_MAINTENANCE', '正在恢复出厂设置，请稍后重试', 503);
+      throw new PlatformError('PLATFORM_MAINTENANCE', '正在恢复或重置数据，请稍后重试', 503);
     this.inputOperations++;
     try {
-      return await this.saveUpload(name, data);
+      return await operation();
     } finally {
       this.inputOperations--;
     }
+  }
+  upload(name: string, data: Uint8Array) {
+    return this.withInput(() => this.saveUpload(name, data));
   }
   private async saveUpload(name: string, data: Uint8Array) {
     if (!/\.(md|txt)$/i.test(name))
@@ -414,22 +421,32 @@ export class AgentPlatform {
     }
     return { id: upload.id, name: upload.name, size: upload.size, createdAt: upload.createdAt };
   }
-  async createTask(input: CreateTask, requestKey: string) {
-    if (this.maintenance)
-      throw new PlatformError('PLATFORM_MAINTENANCE', '正在恢复出厂设置，请稍后重试', 503);
-    this.inputOperations++;
-    try {
-      return await this.submitTask(input, requestKey);
-    } finally {
-      this.inputOperations--;
-    }
+  createTask(input: CreateTask, requestKey: string) {
+    return this.withInput(() => this.submitTask(input, requestKey));
   }
-  private async submitTask(input: CreateTask, requestKey: string) {
+  retryTask(id: string, requestKey: string) {
+    return this.withInput(async () => {
+      const original = await this.task(id);
+      if (original.run.status !== 'failed')
+        throw new PlatformError('TASK_NOT_FAILED', '只能重试执行失败的任务', 409);
+      return this.submitTask(
+        {
+          workerId: original.workerId,
+          sessionId: original.sessionId,
+          input: original.input,
+          uploadId: original.upload?.id,
+        },
+        requestKey,
+        id,
+      );
+    });
+  }
+  private async submitTask(input: CreateTask, requestKey: string, retryOf?: string) {
     input = createTaskSchema.parse(input);
     if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestKey))
       throw new PlatformError('INVALID_IDEMPOTENCY_KEY', '需要有效的 Idempotency-Key');
     if (this.stopped) throw new PlatformError('SERVICE_STOPPING', '服务正在关闭', 503);
-    const requestDigest = JSON.stringify(input);
+    const requestDigest = JSON.stringify(retryOf ? { retryOf, input } : input);
     const previous = await this.deps.store.findByRequestKey(requestKey);
     if (previous) {
       if (previous.requestDigest !== requestDigest)
@@ -467,6 +484,7 @@ export class AgentPlatform {
       sessionId: input.sessionId ?? crypto.randomUUID(),
       runId: crypto.randomUUID(),
       input,
+      inheritUpload: !retryOf,
       requestKey,
       requestDigest,
       snapshot,
@@ -488,6 +506,39 @@ export class AgentPlatform {
     const session = await this.deps.store.getSession(id);
     if (!session) throw new PlatformError('NOT_FOUND', '会话不存在', 404);
     return session;
+  }
+  updateSession(id: string, change: SessionUpdate) {
+    return this.withInput(() => {
+      const { workerId, expectedRevision, ...fields } = sessionUpdateSchema.parse(change);
+      return this.changeSession(id, { workerId, expectedRevision }, fields);
+    });
+  }
+  deleteSession(id: string, request: SessionDelete) {
+    return this.withInput(() =>
+      this.changeSession(id, sessionDeleteSchema.parse(request), {
+        deletedAt: new Date().toISOString(),
+        pinned: false,
+      }),
+    );
+  }
+  private async changeSession(
+    id: string,
+    { workerId, expectedRevision }: SessionDelete,
+    fields: Parameters<PlatformStore['updateSession']>[3],
+  ) {
+    if (this.stopped) throw new PlatformError('SERVICE_STOPPING', '服务正在关闭', 503);
+    const session = await this.session(id);
+    if (workerId !== session.workerId)
+      throw new PlatformError('SESSION_NOT_AUTHORIZED', '会话不属于当前数字人', 403);
+    if (!this.workers.has(workerId))
+      throw new PlatformError('WORKER_DELETED', '已删除数字人的会话仅供查看', 409);
+    if (session.deleted)
+      throw new PlatformError('SESSION_DELETED', '会话已删除，仅可查看历史', 409);
+    if (session.revision !== expectedRevision)
+      throw new PlatformError('SESSION_CONFLICT', '会话已变化，请刷新后重试', 409);
+    if (fields.deletedAt && !isTerminal(session.lastStatus))
+      throw new PlatformError('SESSION_BUSY', '会话有活动或排队任务，请先停止或等待完成', 409);
+    return this.deps.store.updateSession(id, workerId, expectedRevision, fields);
   }
   async cancel(id: string) {
     const run = await this.run(id);

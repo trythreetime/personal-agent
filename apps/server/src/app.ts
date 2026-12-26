@@ -9,7 +9,11 @@ import {
   createTaskSchema,
   runDtoSchema,
   taskDtoSchema,
+  taskListItemSchema,
+  taskQuerySchema,
   sessionDtoSchema,
+  sessionUpdateSchema,
+  sessionDeleteSchema,
   mcpWriteSchema,
   mcpProbeSchema,
   mcpRevisionSchema,
@@ -314,22 +318,17 @@ export async function createApp(options: BootstrapOptions) {
     const key = z.string().parse(request.headers['idempotency-key']);
     return reply.code(202).send(taskDtoSchema.parse(await platform.createTask(input, key)));
   });
+  app.post('/api/tasks/:id/retry', async (request, reply) => {
+    const { id } = idParams.parse(request.params);
+    const key = z.string().parse(request.headers['idempotency-key']);
+    z.object({}).strict().optional().parse(request.body);
+    return reply.code(202).send(taskDtoSchema.parse(await platform.retryTask(id, key)));
+  });
+  app.get('/api/task-workers', async () => ({ items: await store.historyWorkers() }));
   app.get('/api/tasks', async (request) => {
-    const query = z
-      .object({
-        limit: z.coerce.number().int().min(1).max(100).default(20),
-        offset: z.coerce.number().int().min(0).default(0),
-        workerId: z.string().optional(),
-        sessionId: z.string().uuid().optional(),
-      })
-      .parse(request.query);
-    const result = await store.listTasks(
-      query.limit,
-      query.offset,
-      query.workerId,
-      query.sessionId,
-    );
-    return { items: result.items.map((t) => taskDtoSchema.parse(t)), total: result.total };
+    const { limit, offset, workerId, sessionId, ...filters } = taskQuerySchema.parse(request.query);
+    const result = await store.listTasks(limit, offset, workerId, sessionId, filters);
+    return { ...result, items: result.items.map((t) => taskListItemSchema.parse(t)) };
   });
   app.get('/api/tasks/:id', async (request) =>
     taskDtoSchema.parse(await platform.task(idParams.parse(request.params).id)),
@@ -338,11 +337,12 @@ export async function createApp(options: BootstrapOptions) {
     const query = z
       .object({
         workerId: z.string().min(1),
+        q: z.string().trim().max(80).optional(),
         limit: z.coerce.number().int().min(1).max(100).default(20),
         offset: z.coerce.number().int().min(0).default(0),
       })
       .parse(request.query);
-    const result = await store.listSessions(query.workerId, query.limit, query.offset);
+    const result = await store.listSessions(query.workerId, query.limit, query.offset, query.q);
     return {
       items: result.items.map((session) => sessionDtoSchema.parse(session)),
       total: result.total,
@@ -350,6 +350,22 @@ export async function createApp(options: BootstrapOptions) {
   });
   app.get('/api/sessions/:id', async (request) =>
     sessionDtoSchema.parse(await platform.session(idParams.parse(request.params).id)),
+  );
+  app.patch('/api/sessions/:id', async (request) =>
+    sessionDtoSchema.parse(
+      await platform.updateSession(
+        idParams.parse(request.params).id,
+        sessionUpdateSchema.parse(request.body),
+      ),
+    ),
+  );
+  app.delete('/api/sessions/:id', async (request) =>
+    sessionDtoSchema.parse(
+      await platform.deleteSession(
+        idParams.parse(request.params).id,
+        sessionDeleteSchema.parse(request.body),
+      ),
+    ),
   );
   app.get('/api/runs/:id', async (request) => {
     const id = idParams.parse(request.params).id;

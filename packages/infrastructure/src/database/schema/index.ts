@@ -180,6 +180,10 @@ export const sessions = sqliteTable('sessions', {
     .notNull()
     .references(() => workers.id),
   createdAt: text().notNull(),
+  customTitle: text(),
+  pinned: integer({ mode: 'boolean' }).notNull().default(false),
+  deletedAt: text(),
+  revision: integer().notNull().default(0),
 });
 export const uploads = sqliteTable('uploads', {
   id: text().primaryKey(),

@@ -358,7 +358,7 @@ p {
 }
 .worker-drawer-body {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: 252px minmax(0, 1fr);
   width: 100%;
   flex: 1;
   min-height: 0;
@@ -378,6 +378,14 @@ p {
 }
 .session-sidebar > .ant-btn {
   flex-shrink: 0;
+}
+.session-search {
+  margin-top: 10px;
+  flex-shrink: 0;
+}
+.session-search .ant-input-prefix {
+  color: #8695af;
+  margin-right: 7px;
 }
 .session-list-heading {
   display: flex;
@@ -402,8 +410,19 @@ p {
   color: #91a0b9;
 }
 .session-list .session-list-row {
+  position: relative;
   padding: 0;
   margin-bottom: 5px;
+}
+.session-list .session-options {
+  position: absolute;
+  right: 5px;
+  top: 7px;
+  color: #687991;
+}
+.session-list .pin-marker {
+  margin-inline-end: 5px;
+  color: #365ee9;
 }
 .session-item.ant-btn {
   display: block;
@@ -423,6 +442,7 @@ p {
 }
 .session-item .session-title {
   display: block;
+  padding-right: 20px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -546,6 +566,7 @@ p {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: 18px 20px;
@@ -660,6 +681,22 @@ p {
 .conversation-turn {
   margin-bottom: 20px;
   scroll-margin-top: 12px;
+}
+.conversation-turn.focused-turn {
+  outline: 2px solid #c5d6ff;
+  outline-offset: 6px;
+  border-radius: 8px;
+}
+.history-jump {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 12px;
+  color: #657898;
+  font-size: 13px;
+  border-top: 1px solid #e7edf6;
 }
 .user-message {
   display: flex;

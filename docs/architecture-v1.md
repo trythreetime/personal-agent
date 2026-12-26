@@ -218,7 +218,8 @@ personal-agent/
 │       │   ├── 0006_managed_models.sql
 │       │   ├── 0007_model_providers.sql
 │       │   ├── 0008_model_deletion.sql
-│       │   └── 0009_permission_policies.sql
+│       │   ├── 0009_permission_policies.sql
+│       │   └── 0010_session_management.sql
 │       ├── src/
 │       │   ├── config/
 │       │   │   ├── load.ts
@@ -357,7 +358,7 @@ Worker 的人格与头像是可选字段，workspace 由服务端根据 workerId
 | RunEvent | Run 内可展示且有序的事件 | 持久化后才对网页可见 |
 | Message | Session 中的业务消息 | 保存用户输入与最终回复；不等于 SDK 完整历史 |
 
-数字人 1:N Session，Session 1:N Task，Task 1:N Run 是关系模型；当前每 Task 一个 Run。Task 的展示状态取唯一 Run 的状态，不在两张表维护两套状态机。会话标题、最近更新时间和轮数从其 Task 派生，未发送的空会话只保存在浏览器草稿状态。
+数字人 1:N Session，Session 1:N Task，Task 1:N Run 是关系模型；当前每 Task 一个 Run。Task 的展示状态取唯一 Run 的状态，不在两张表维护两套状态机。会话默认标题、最近更新时间和轮数从其 Task 派生，自定义标题只保存在会话中，未发送的空会话只保存在浏览器草稿状态。
 
 ### 首版数据库
 
@@ -368,7 +369,7 @@ Worker 的人格与头像是可选字段，workspace 由服务端根据 workerId
 | `skill_catalog` | 技能元数据、资源根标识、内容版本；不暴露本地绝对路径 |
 | `permission_policies` | 工具白名单与资源规则；配置导入 |
 | `uploads` | 服务端生成的 ID、原文件名、格式、大小、内容 hash、存储 key、taskId |
-| `sessions` | workerId、创建时间 |
+| `sessions` | workerId、创建时间、customTitle、pinned、deletedAt、revision |
 | `messages` | sessionId、taskId、role、content |
 | `tasks` | workerId、sessionId、input、uploadId、提交幂等键、请求摘要 |
 | `agent_runs` | taskId、attempt、status、快照、输出、usage、错误、开始结束时间 |
@@ -488,21 +489,29 @@ queued  → running → succeeded
 | `DELETE /api/mcp/:id` | 按 expectedRevision 删除服务并解除新任务绑定 |
 | `POST /api/uploads` | multipart 单文件上传，返回 uploadId 和安全元数据 |
 | `POST /api/tasks` | `{ workerId, input, uploadId?, sessionId? }`，请求头带 `Idempotency-Key` |
-| `GET /api/sessions` | 按必填 workerId 查询会话摘要，支持 limit 与 offset |
-| `GET /api/sessions/:sessionId` | 查询会话归属、标题、轮数与最新状态 |
-| `GET /api/tasks` | 分页历史列表，允许按 workerId 与 sessionId 同时过滤 |
+| `GET /api/sessions` | 按必填 workerId 查询未删除会话，q 搜索标题，先置顶再按最近活跃排序，支持 limit 与 offset |
+| `GET /api/sessions/:sessionId` | 查询归属、标题、置顶、删除标记、修订、轮数与最新状态 |
+| `PATCH /api/sessions/:sessionId` | workerId、expectedRevision，至少提交 title 或 pinned 之一 |
+| `DELETE /api/sessions/:sessionId` | workerId、expectedRevision，逻辑删除，无活动或排队任务时可执行 |
+| `GET /api/task-workers` | 返回历史任务涉及的数字人 ID 和最后一次提交时的名称，含已删除数字人 |
+| `GET /api/tasks` | 分页查询，支持 workerId、sessionId、q、status、from、to，或按 sessionId 与 focusTaskId 定位，返回 items、total、offset |
+| `POST /api/tasks/:taskId/retry` | 只重试 failed 任务，请求头带 Idempotency-Key，服务端从原任务取得输入、会话及附件 |
 | `GET /api/tasks/:taskId` | 输入、文件元数据、Run 摘要、最终结果 |
 | `GET /api/runs/:runId` | 状态、用量、工具记录和错误 |
 | `GET /api/runs/:runId/events` | SSE，支持 `after` 游标与 `Last-Event-ID` |
 | `POST /api/runs/:runId/cancel` | 幂等取消；对终态返回当前状态 |
 
-创建任务必须验证数字人启用、模型与能力可用。指定 sessionId 时，事务内验证其 workerId 归属和无活动运行；指定 uploadId 时验证未绑定或属于同一会话，未指定时查找本会话最近文件。事务写入首条消息所需的 Session、用户 Message、Task、queued Run 和首条事件。上传内容保存在 `data/uploads/{storageKey}`，数据库映射决定授权，不依赖跨目录移动成功；模型看不到磁盘路径。
+创建任务必须验证数字人启用、模型与能力可用。指定 sessionId 时，事务内验证其 workerId 归属、未删除和无活动运行；指定 uploadId 时验证未绑定或属于同一会话，未指定时查找本会话最近文件。事务写入首条消息所需的 Session、用户 Message、Task、queued Run 和首条事件。上传内容保存在 `data/uploads/{storageKey}`，数据库映射决定授权，不依赖跨目录移动成功；模型看不到磁盘路径。
+
+会话修改经过 Core 归属、修订和只读校验。数据库在 IMMEDIATE 事务内复核写入条件，删除时再次检查忙碌状态。编辑和新增追问都会提升会话修订，陈旧确认返回 409。删除保留任务、附件及事件，原链接可只读查询。重置清空会话，备份恢复同步恢复标题、置顶和删除标记。
+
+手动重试由 Core 复用任务提交流程，创建新的 Task 和 Run。原任务 ID 进入幂等请求摘要，使用原输入和原附件，跳过自动继承文件，按当前配置重新授权并加载当前会话上下文。原任务及其快照保持不变。
 
 相同幂等键和相同请求返回原 taskId/runId；请求内容变化返回 `409 IDEMPOTENCY_CONFLICT`。网页提交时生成幂等键，网络重试沿用该键，用户主动创建下一次任务时生成新键。
 
 统一错误结构为 `{ code, message, requestId, details? }`。配置与输入问题映射为 400，资源不存在为 404，状态或绑定冲突为 409，上传超限为 413，执行期错误保存在 Run；数据库或 HTTP 内部异常返回脱敏 500。contracts 维护精确 Schema。
 
-网页包含数字人目录、全局执行记录、MCP 管理、Skill 管理和系统设置页。会话抽屉由数字人卡片打开，左侧列表始终按 workerId 查询，右侧按 sessionId 分页展示 Task 对应的用户消息与助手回复。网址保存 worker 与 session 选择，旧任务详情链接转换为对应会话。最新运行从游标 0 补读事件，终态使用最终结果并关闭 EventSource；较早回复从持久化记录加载。
+网页包含数字人目录、全局执行记录、MCP 管理、Skill 管理和系统设置页。会话抽屉由数字人卡片打开，左侧列表始终按 workerId 查询，右侧按 sessionId 分页展示 Task 对应的用户消息与助手回复。网址保存 worker 与 session 选择，旧任务详情链接转换为对应会话并保留 task。focusTaskId 必须属于该会话，服务端用创建时间和 rowid 计算偏移量，返回包含目标的一页，网页可双向加载或返回最新。执行记录按输入、最终回复和文件名做字面子串搜索。网页将本地起止日期转为 UTC 时间，from 包含当天零点，to 排除结束日次日零点。最新运行从游标 0 补读事件，终态使用最终结果并关闭 EventSource；较早回复从持久化记录加载。
 
 网页展示执行状态、可见文本、工具名称与结果摘要，不展示模型内部推理链。会话接口不接受任意系统指令、文件绝对路径、工具 ID 列表或密钥来覆盖服务端配置。MCP 管理使用独立配置接口，凭证只写不回显。
 
@@ -677,7 +686,7 @@ Web BackupRecovery 在系统设置展示备份列表、恢复范围和精确确�
 
 ### 验收清单
 
-截至 2026-12-03，网页权限策略管理通过类型检查、生产构建、16 个文件的 195 项集成测试与 34 项浏览器测试。详见 [权限策略验收](permission-verification.md) 与 [模型管理验收](model-verification.md)。
+截至 2026-12-26，类型检查、生产构建、16 个文件的 201 项集成测试与 38 项浏览器测试通过。详见[会话与执行记录验收](session-verification.md)、 [权限策略验收](permission-verification.md) 与 [模型管理验收](model-verification.md)。
 
 - [x] 网页选择通过配置导入的数字人，展示其身份与能力。
 - [x] 上传 Markdown 或纯文本文档并提交要求，返回唯一任务标识。
@@ -692,6 +701,7 @@ Web BackupRecovery 在系统设置展示备份列表、恢复范围和精确确�
 - [x] 服务端保存的 API Key 不通过配置读取接口回显，不进入提示词、事件或日志，资源路径不出现在对外 DTO。
 - [x] Web 与 Core 不导入 SDK，Core 不导入 Fastify、Drizzle 或磁盘实现。
 - [x] 数字人卡片打开双栏会话抽屉，同一会话可连续追问并刷新恢复。
+- [x] 会话可改名、置顶、搜索与逻辑删除，执行记录支持组合筛选、跨页定位与失败重试。
 - [x] 会话按数字人隔离，附件仅在同一会话复用，旧数据库升级保留原记录。
 - [x] Stdio 与 Streamable HTTP MCP 发现、绑定、授权、凭证、异常、超时、取消与清理经过真实协议验证。
 - [x] 真实 DeepSeek 加载 Skill 并调用 MCP 示例服务，并注明资料来源与版本；网页可追问并刷新恢复。

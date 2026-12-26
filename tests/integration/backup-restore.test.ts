@@ -553,3 +553,26 @@ test('数据库已提交但提交函数抛错时不回滚文件，进入维护�
   const keys = await readdir(join(s.dir, 'uploads'));
   expect(await readFile(join(s.dir, 'uploads', keys[0]!), 'utf8')).toBe('附件 original-worker');
 });
+
+test('会话置顶、自定义标题和逻辑删除在备份恢复及重启后保留', async () => {
+  const s = await setup();
+  const pinned = await task(s);
+  const deleted = await task(s);
+  const { workerId } = pinned;
+  await s.services.platform.updateSession(pinned.sessionId, {
+    workerId,
+    expectedRevision: 0,
+    title: '保留标题',
+    pinned: true,
+  });
+  await s.services.platform.deleteSession(deleted.sessionId, { workerId, expectedRevision: 0 });
+  const source = await archive(s);
+  expect((await s.services.store.listSessions(workerId, 10, 0)).total).toBe(0);
+  expect((await restore(s, await preview(s, source))).statusCode).toBe(200);
+  await s.restart();
+  const list = await s.services.store.listSessions(workerId, 10, 0);
+  expect(list.total).toBe(1);
+  expect(list.items[0]).toMatchObject({ id: pinned.sessionId, title: '保留标题', pinned: true });
+  expect((await s.services.platform.session(deleted.sessionId)).deleted).toBe(true);
+  expect((await s.services.platform.task(deleted.id)).run.status).toBe('succeeded');
+});

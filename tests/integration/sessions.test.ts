@@ -225,3 +225,221 @@ test('旧版数据库升级后保留原会话、附件、消息与运行记录',
   });
   expect(next.upload?.id).toBe(uid);
 });
+
+const workerId = 'requirements-analyst';
+test('会话标题、置顶和搜索按数字人隔离，空标题、错误归属和旧表单均被拒绝', async () => {
+  const s = await setup();
+  const first = await s.platform.createTask(
+    { workerId, input: '第一条原始消息' },
+    crypto.randomUUID(),
+  );
+  await wait(s, first.id);
+  const second = await s.platform.createTask(
+    { workerId, input: '第二条消息' },
+    crypto.randomUUID(),
+  );
+  await wait(s, second.id);
+  const url = '/api/sessions/' + first.sessionId;
+  const patch = (fields: Record<string, unknown>) =>
+    s.app.inject({ method: 'PATCH', url, payload: { workerId, expectedRevision: 0, ...fields } });
+  for (const title of [' ', 'a'.repeat(81), '标题\n换行'])
+    expect((await patch({ title })).statusCode).toBe(400);
+  expect((await patch({ deleted: true })).statusCode).toBe(400);
+  expect((await patch({ workerId: 'somebody-else', pinned: true })).statusCode).toBe(403);
+  const saved = await patch({ title: '  RoadMap_100%  ', pinned: true });
+  expect(saved.statusCode).toBe(200);
+  expect(saved.json()).toMatchObject({
+    revision: 1,
+    title: 'RoadMap_100%',
+    pinned: true,
+    deleted: false,
+  });
+  expect((await patch({ pinned: false })).statusCode).toBe(409);
+  expect((await s.store.listSessions(workerId, 1, 0)).items[0].id).toBe(first.sessionId);
+  expect((await s.store.listSessions(workerId, 1, 1)).items[0].id).toBe(second.sessionId);
+  const query = async (q: string, owner = workerId) =>
+    (await s.app.inject('/api/sessions?' + new URLSearchParams({ workerId: owner, q }))).json();
+  expect((await query('roadMAP')).items).toEqual([saved.json()]);
+  expect((await query('%')).total).toBe(1);
+  expect((await query('第一条')).total).toBe(0);
+  expect((await query('road', 'other-worker')).total).toBe(0);
+  expect((await s.platform.task(first.id)).input).toBe('第一条原始消息');
+  expect((await patch({ pinned: false, expectedRevision: 1 })).json()).toMatchObject({
+    title: 'RoadMap_100%',
+    pinned: false,
+  });
+  expect((await s.store.listSessions(workerId, 1, 0)).items[0].id).toBe(second.sessionId);
+});
+
+test('删除会话保留原执行和幂等重放，旧确认、追加和更改元数据被拒绝', async () => {
+  const s = await setup();
+  const key = crypto.randomUUID();
+  const upload = await s.platform.upload('保留.md', Buffer.from('历史文档'));
+  const input = { workerId, input: '不丢失内容', uploadId: upload.id };
+  const first = await s.platform.createTask(input, key);
+  await wait(s, first.id);
+  const { sessionId } = first;
+  const next = await s.platform.createTask(
+    { workerId, sessionId, input: '再问' },
+    crypto.randomUUID(),
+  );
+  await wait(s, next.id);
+  const remove = (expectedRevision: number) =>
+    s.app.inject({
+      method: 'DELETE',
+      url: '/api/sessions/' + sessionId,
+      payload: { workerId, expectedRevision },
+    });
+  expect((await remove(0)).statusCode).toBe(409);
+  expect((await remove(1)).json()).toMatchObject({ deleted: true, taskCount: 2, revision: 2 });
+  expect((await s.store.listSessions(workerId, 20, 0)).total).toBe(0);
+  expect((await s.platform.session(sessionId)).deleted).toBe(true);
+  expect((await s.platform.createTask(input, key)).id).toBe(first.id);
+  await expect(
+    s.platform.createTask({ workerId, sessionId, input: '继续' }, crypto.randomUUID()),
+  ).rejects.toMatchObject({ code: 'SESSION_DELETED' });
+  await expect(
+    s.platform.updateSession(sessionId, { workerId, pinned: true, expectedRevision: 2 }),
+  ).rejects.toMatchObject({ code: 'SESSION_DELETED' });
+  const history = (await s.app.inject('/api/tasks?sessionId=' + sessionId)).json();
+  expect(history.total).toBe(2);
+  expect(history.items[1]).toMatchObject({
+    readOnly: true,
+    id: first.id,
+    upload: { id: upload.id },
+    run: { status: 'succeeded' },
+  });
+  expect(history.items[1].run.output).toContain('历史文档');
+});
+
+test('运行及排队中的会话不能删除，维护期不允许写入或重试', async () => {
+  const s = await setup(new BlockingRuntime());
+  const a = await s.platform.createTask({ workerId, input: '处理中' }, crypto.randomUUID());
+  const b = await s.platform.createTask({ workerId, input: '排队' }, crypto.randomUUID());
+  for (const task of [a, b])
+    await expect(
+      s.platform.deleteSession(task.sessionId, { workerId, expectedRevision: 0 }),
+    ).rejects.toMatchObject({ code: 'SESSION_BUSY' });
+  await s.platform.cancel(b.run.id);
+  await s.platform.cancel(a.run.id);
+  const idle = await setup();
+  await idle.platform.withMaintenance(async () => {
+    await expect(
+      idle.platform.updateSession(a.sessionId, { workerId, expectedRevision: 0, pinned: true }),
+    ).rejects.toMatchObject({ code: 'PLATFORM_MAINTENANCE' });
+    await expect(idle.platform.retryTask(a.id, crypto.randomUUID())).rejects.toMatchObject({
+      code: 'PLATFORM_MAINTENANCE',
+    });
+  });
+});
+
+test('任务按文件、输入、回复、数字人、状态和起止时间联合过滤，深链接按会话定位且不泄漏快照', async () => {
+  const s = await setup();
+  const upload = await s.platform.upload('Report%_2026.md', Buffer.from('只有输出包含的内容'));
+  const first = await s.platform.createTask(
+    { workerId, input: '请求A', uploadId: upload.id },
+    crypto.randomUUID(),
+  );
+  await wait(s, first.id);
+  const second = await s.platform.createTask(
+    { workerId, sessionId: first.sessionId, input: '请求B' },
+    crypto.randomUUID(),
+  );
+  await wait(s, second.id);
+  const other = await s.platform.createTask({ workerId, input: '其他' }, crypto.randomUUID());
+  await wait(s, other.id);
+  const tasks = async (params: Record<string, string>) =>
+    s.app.inject('/api/tasks?' + new URLSearchParams(params));
+  const result = await tasks({
+    workerId,
+    status: 'succeeded',
+    q: 'report%_',
+    from: first.createdAt,
+    to: other.createdAt,
+    limit: '1',
+    offset: '1',
+  });
+  expect(result.json()).toMatchObject({ total: 2, items: [{ id: first.id, readOnly: false }] });
+  expect(result.body).not.toMatch(/storageKey|requestDigest|snapshot|apiKeyRef/);
+  expect((await tasks({ q: '只有输出' })).json().total).toBe(2);
+  expect((await tasks({ q: '请求a' })).json().total).toBe(1);
+  expect((await tasks({ q: '%' })).json().total).toBe(2);
+  expect((await tasks({ status: 'failed' })).json().total).toBe(0);
+  expect((await tasks({ workerId: 'other-worker' })).json().total).toBe(0);
+  expect((await tasks({ from: second.createdAt, to: first.createdAt })).statusCode).toBe(400);
+  expect((await tasks({ status: 'bad' })).statusCode).toBe(400);
+  const focus = { focusTaskId: first.id, limit: '1' };
+  expect((await tasks(focus)).statusCode).toBe(400);
+  expect((await tasks({ ...focus, sessionId: other.sessionId })).statusCode).toBe(404);
+  expect((await tasks({ ...focus, sessionId: first.sessionId })).json()).toMatchObject({
+    offset: 1,
+    total: 2,
+    items: [{ id: first.id }],
+  });
+  expect((await s.app.inject('/api/task-workers')).json().items).toEqual([
+    { id: workerId, name: first.workerName },
+  ]);
+});
+
+test('失败重试按原消息与附件创建独立任务，使用当前配置，重复请求只提交一次', async () => {
+  let fail = true;
+  const fixture = new FixtureRuntime();
+  const s = await setup({
+    async execute(...args) {
+      if (fail) throw new Error('模拟供应商失败');
+      return fixture.execute(...args);
+    },
+  });
+  const submit = async (sessionId?: string, uploadId?: string) => {
+    const item = await s.platform.createTask(
+      { workerId, input: '原始输入', sessionId, uploadId },
+      crypto.randomUUID(),
+    );
+    await expect
+      .poll(async () => (await s.platform.task(item.id)).run.status)
+      .toBe(fail ? 'failed' : 'succeeded');
+    return item;
+  };
+  const original = await submit();
+  const upload = await s.platform.upload('分析.md', Buffer.from('原附件'));
+  const withFile = await submit(original.sessionId, upload.id);
+  fail = false;
+  const newFile = await s.platform.upload('更新.md', Buffer.from('新附件'));
+  const success = await submit(original.sessionId, newFile.id);
+  const retry = (id: string, key = crypto.randomUUID(), payload?: Record<string, string>) =>
+    s.app.inject({
+      method: 'POST',
+      url: '/api/tasks/' + id + '/retry',
+      headers: { 'Idempotency-Key': key },
+      payload,
+    });
+  expect((await retry(success.id)).statusCode).toBe(409);
+  expect((await retry(original.id, crypto.randomUUID(), { input: '替换原要求' })).statusCode).toBe(
+    400,
+  );
+  const worker = s.workers.detail(workerId);
+  const { revision, ...data } = worker;
+  await s.workers.save({ ...data, name: '重试时的数字人', expectedRevision: revision }, workerId);
+  const key = crypto.randomUUID();
+  const response = await retry(original.id, key);
+  expect(response.statusCode).toBe(202);
+  const created = response.json();
+  expect(created).toMatchObject({
+    sessionId: original.sessionId,
+    input: original.input,
+    upload: null,
+    workerName: '重试时的数字人',
+  });
+  expect(created.id).not.toBe(original.id);
+  expect((await retry(original.id, key)).json().id).toBe(created.id);
+  expect((await retry(withFile.id, key)).statusCode).toBe(409);
+  await wait(s, created.id);
+  const again = (await retry(withFile.id)).json();
+  expect(again.upload.id).toBe(upload.id);
+  expect((await wait(s, again.id)).run.output).toContain('原附件');
+  expect((await s.platform.task(original.id)).run.status).toBe('failed');
+  const session = await s.platform.session(original.sessionId);
+  expect(session.taskCount).toBe(5);
+  await s.platform.deleteSession(session.id, { workerId, expectedRevision: session.revision });
+  expect((await retry(original.id)).statusCode).toBe(409);
+});
